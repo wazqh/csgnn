@@ -1,0 +1,4 @@
+dataset,seed,k,one_wl_status,two_wl_status,three_wl_status,kpgnn_result,flat_csgnn_result,stratified_csgnn_result,threshold,random_initialization_sensitivity
+SR,0,3,available,not_available,not_available,1.0,1.0,1.0,1e-06,signature_stable
+SR,0,3,available,not_available,not_available,1.0,1.0,1.0,1e-05,signature_stable
+SR,0,3,available,not_available,not_available,1.0,1.0,1.0,0.0001,signature_stable

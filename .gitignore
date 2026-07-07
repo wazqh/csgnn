@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.so
+.ipynb_checkpoints/
+
+# Environments
+.venv/
+venv/
+env/
+*.egg-info/
+
+# Experiment outputs
+results/
+logs/
+cache/
+tmp/
+synthetic/results/
+synthetic/logs/
+synthetic/models/
+codes/synthetic/results/
+codes/synthetic/logs/
+codes/synthetic/models/
+
+# Large data / checkpoints
+data/
+datasets/
+processed/
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.pkl
+*.npy
+*.npz
+
+# OS/editor
+.DS_Store
+.vscode/
+.idea/

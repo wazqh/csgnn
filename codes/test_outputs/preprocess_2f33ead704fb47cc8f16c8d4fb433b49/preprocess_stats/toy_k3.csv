@@ -1,0 +1,2 @@
+dataset,graph_id,num_nodes,num_edges,num_cp,num_cc,num_cycles_all,num_chord_edges,preprocess_time_sec,cache_path
+toy,square_with_chord,4,5,12,10,3,1,0.662691,test_outputs\preprocess_2f33ead704fb47cc8f16c8d4fb433b49\processed_chordless\toy\k3\square_with_chord.pt
