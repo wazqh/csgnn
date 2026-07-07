@@ -6,38 +6,27 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from csgnn.experiment_args import add_chordless_flags, apply_ablation
+from csgnn.experiment_harness import add_common_train_args, ensure_dirs, not_implemented
 
-DATASETS = ["ZINC", "MolHIV", "BACE", "BBBP", "DD", "IMDB-B"]
-FIELDS = [
-    "dataset",
-    "k",
-    "seed",
-    "performance",
-    "num_cp",
-    "num_cc",
-    "preprocess_time_sec",
-    "train_time_sec",
-    "peak_gpu_mem_mb",
-]
+
+DATASETS = ["ZINC", "ogbg-molhiv"]
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Original k-sensitivity runner for ZINC and ogbg-molhiv.")
     parser.add_argument("--dataset", choices=DATASETS, required=True)
     parser.add_argument("--model", default="CSGNN")
-    parser.add_argument("--k_list", nargs="+", type=int, required=True)
-    parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
-    parser.add_argument("--save_dir", default="results/k_sensitivity")
-    add_chordless_flags(parser)
+    parser.add_argument("--variant", default="csgnn_final")
+    parser.add_argument("--k_values", nargs="+", type=int, default=[9, 10, 11, 12, 13])
+    parser.add_argument("--use_chordless_encoding", action="store_true", default=True)
+    parser.add_argument("--use_cp", action="store_true", default=True)
+    parser.add_argument("--use_cc", action="store_true", default=True)
+    parser.add_argument("--use_lstm", action="store_true", default=True)
+    parser.add_argument("--use_residual", action="store_true", default=True)
+    add_common_train_args(parser)
     args = parser.parse_args()
-    apply_ablation(args)
-
-    raise SystemExit(
-        "The k-sensitivity runner interface is installed, but the full dataset-specific training backend is not "
-        f"present in this lightweight checkout. Expected output: {Path(args.save_dir) / f'{args.dataset}_k_sensitivity.csv'} "
-        f"with fields {FIELDS}."
-    )
+    ensure_dirs(args)
+    not_implemented("ZINC/MolHIV k-sensitivity training backend")
 
 
 if __name__ == "__main__":

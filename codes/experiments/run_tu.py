@@ -6,49 +6,27 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from csgnn.experiment_args import add_chordless_flags, apply_ablation
+from csgnn.experiment_harness import add_chordless_args, add_common_train_args, ensure_dirs, not_implemented
+
 
 DATASETS = ["DD", "PROTEINS", "IMDB-BINARY", "IMDB-MULTI"]
-MODELS = ["GIN", "GAT", "GraphSAGE", "PathNN", "CY2C-GCN", "GatedGCN", "CSGNN"]
-FIELDS = [
-    "dataset",
-    "model",
-    "seed",
-    "fold",
-    "metric",
-    "value",
-    "best_epoch",
-    "num_params",
-    "preprocess_time_sec",
-    "train_time_sec",
-    "peak_gpu_mem_mb",
-]
-
-
-def _require_runtime():
-    try:
-        import torch_geometric  # noqa: F401
-    except ModuleNotFoundError as exc:
-        raise SystemExit("run_tu.py requires torch_geometric for TUDataset experiments.") from exc
+MODELS = ["GCN", "GAT", "GIN", "GraphSAGE", "CSGNN", "DGCNN", "DiffPool", "ECC", "PathNN", "CY2C-GCN", "KAGNN", "GatedGCN", "GPS", "CIN", "GSN", "CWN"]
+VARIANTS = ["base", "simple_gnn", "no_chordless_structure", "csgnn_final", "cp_only", "cc_only", "cpcc", "no_cp", "no_cc", "no_lstm", "residual_only"]
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="TU graph classification runner.")
     parser.add_argument("--dataset", choices=DATASETS, required=True)
     parser.add_argument("--model", choices=MODELS, required=True)
-    parser.add_argument("--k", type=int, default=9)
+    parser.add_argument("--variant", choices=VARIANTS, default="base")
     parser.add_argument("--folds", type=int, default=10)
-    parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
-    parser.add_argument("--save_dir", default="results/tu")
-    add_chordless_flags(parser)
+    parser.add_argument("--fold", type=int, default=None)
+    parser.add_argument("--one_fold", action="store_true")
+    add_chordless_args(parser)
+    add_common_train_args(parser)
     args = parser.parse_args()
-    apply_ablation(args)
-
-    _require_runtime()
-    raise SystemExit(
-        "The TU runner interface is installed, but this checkout does not yet include the full training backend. "
-        f"It must write per-fold/per-seed rows to {Path(args.save_dir)} with fields {FIELDS}."
-    )
+    ensure_dirs(args)
+    not_implemented("TU 10-fold graph-classification backend")
 
 
 if __name__ == "__main__":

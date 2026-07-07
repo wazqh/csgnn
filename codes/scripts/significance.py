@@ -4,15 +4,14 @@ import argparse
 from pathlib import Path
 import sys
 
-import pandas as pd
-from scipy.stats import ttest_rel, wilcoxon
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from csgnn.experiment_io import write_csv
 
 
-def _load_method(input_dir: Path, dataset: str, method: str) -> pd.DataFrame:
+def _load_method(input_dir: Path, dataset: str, method: str):
+    import pandas as pd
+
     candidates = sorted(input_dir.glob(f"{dataset}_{method}_*.csv")) + sorted(input_dir.glob(f"{dataset}_{method}.csv"))
     if not candidates:
         raise FileNotFoundError(f"No rerun CSV found for {dataset}/{method} under {input_dir}")
@@ -25,7 +24,9 @@ def _load_method(input_dir: Path, dataset: str, method: str) -> pd.DataFrame:
     return df[["seed", "fold", "value"]].copy()
 
 
-def paired_stats(method_df: pd.DataFrame, baseline_df: pd.DataFrame) -> tuple[float, float, float]:
+def paired_stats(method_df, baseline_df) -> tuple[float, float, float]:
+    from scipy.stats import ttest_rel, wilcoxon
+
     merged = method_df.merge(baseline_df, on=["seed", "fold"], suffixes=("_method", "_baseline"))
     if merged.empty:
         raise ValueError("No matching seed/fold rows; literature-only summaries cannot be tested")
@@ -54,16 +55,20 @@ def main() -> None:
     for baseline in args.baselines:
         baseline_df = _load_method(input_dir, args.dataset, baseline)
         paired_t_p, wilcoxon_p, mean_diff = paired_stats(method_df, baseline_df)
+        num_pairs = int(len(method_df.merge(baseline_df, on=["seed", "fold"])))
         rows.append({
-            "baseline": baseline,
+            "dataset": args.dataset,
             "method": args.method,
+            "baseline": baseline,
+            "metric": "value",
+            "num_pairs": num_pairs,
+            "mean_diff": mean_diff,
             "paired_t_p": paired_t_p,
             "wilcoxon_p": wilcoxon_p,
-            "mean_diff": mean_diff,
             "significant_0.05": paired_t_p < 0.05 and wilcoxon_p < 0.05,
         })
 
-    write_csv(args.out, ["baseline", "method", "paired_t_p", "wilcoxon_p", "mean_diff", "significant_0.05"], rows)
+    write_csv(args.out, ["dataset", "method", "baseline", "metric", "num_pairs", "mean_diff", "paired_t_p", "wilcoxon_p", "significant_0.05"], rows)
 
 
 if __name__ == "__main__":
