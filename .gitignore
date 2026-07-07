@@ -17,6 +17,7 @@ results/
 logs/
 cache/
 tmp/
+backups/
 synthetic/results/
 synthetic/logs/
 synthetic/models/
