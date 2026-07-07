@@ -19,12 +19,22 @@ from torch_geometric.datasets import MoleculeNet
 from torch_geometric.loader import DataLoader
 from torch_geometric.nn import GATConv, GCNConv, GINConv, global_mean_pool
 
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from csgnn.preprocessing import load_or_preprocess_graph
+
 
 DATASETS = ["BACE", "BBBP", "TOX21"]
-MODELS = ["GCN", "GAT", "GIN", "CSGNN"]
+MODELS = ["GCN", "GAT", "GIN"]
 FIELDS = [
     "dataset",
     "model",
+    "use_chordless_encoding",
+    "use_cp",
+    "use_cc",
+    "k",
     "seed",
     "split",
     "metric",
@@ -38,6 +48,10 @@ FIELDS = [
 SUMMARY_FIELDS = [
     "dataset",
     "model",
+    "use_chordless_encoding",
+    "use_cp",
+    "use_cc",
+    "k",
     "split",
     "metric",
     "mean",
@@ -72,6 +86,74 @@ def write_csv(path: Path, fieldnames: list[str], rows: Iterable[dict]) -> None:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def graph_from_data(data) -> "nx.Graph":
+    import networkx as nx
+
+    graph = nx.Graph()
+    graph.add_nodes_from(range(int(data.num_nodes)))
+    graph.add_edges_from((int(src), int(dst)) for src, dst in data.edge_index.t().tolist())
+    return graph
+
+
+def chordless_node_features(data, payload: dict, use_cp: bool, use_cc: bool, k: int) -> torch.Tensor:
+    features = []
+    num_nodes = int(data.num_nodes)
+    if use_cp:
+        cp_counts = torch.zeros((num_nodes, k), dtype=torch.float)
+        for hop in range(1, k + 1):
+            edge_index = payload["cp_edges_by_hop"].get(hop)
+            if edge_index is None or edge_index.numel() == 0:
+                continue
+            dst = edge_index[1].long()
+            cp_counts[:, hop - 1].index_add_(0, dst, torch.ones(dst.numel(), dtype=torch.float))
+        features.append(torch.log1p(cp_counts))
+
+    if use_cc:
+        cc_counts = torch.zeros((num_nodes, 1), dtype=torch.float)
+        cc_membership = payload["cc_membership"]
+        if cc_membership.numel() > 0:
+            dst = cc_membership[1].long()
+            cc_counts[:, 0].index_add_(0, dst, torch.ones(dst.numel(), dtype=torch.float))
+        features.append(torch.log1p(cc_counts))
+
+    if not features:
+        return torch.empty((num_nodes, 0), dtype=torch.float)
+    return torch.cat(features, dim=-1)
+
+
+def maybe_add_chordless_features(dataset, args: argparse.Namespace):
+    if not args.use_chordless_encoding:
+        return dataset
+    if not args.use_cp and not args.use_cc:
+        print("Warning: --use_chordless_encoding set but both --use_cp and --use_cc are false; features unchanged.")
+        return dataset
+
+    cache_root = Path(args.cache_dir) / "chordless"
+    stats_root = Path(args.save_dir) / "preprocess_stats"
+    augmented = []
+    preserved = True
+    for idx, data in enumerate(dataset):
+        original_edge_index = data.edge_index.clone()
+        payload = load_or_preprocess_graph(
+            graph_from_data(data),
+            dataset=args.dataset,
+            graph_id=str(idx),
+            k=args.k,
+            cache_root=cache_root,
+            stats_root=stats_root,
+        )
+        structural_x = chordless_node_features(data, payload, args.use_cp, args.use_cc, args.k)
+        data = data.clone()
+        if structural_x.numel() > 0:
+            data.x = torch.cat([data.x.float(), structural_x], dim=-1)
+        else:
+            data.x = data.x.float()
+        preserved = preserved and torch.equal(data.edge_index.cpu(), original_edge_index.cpu())
+        augmented.append(data)
+    print(f"Original edge_index preserved after chordless feature augmentation: {preserved}")
+    return augmented
 
 
 def get_targets(data) -> torch.Tensor:
@@ -196,6 +278,10 @@ def split_indices(dataset: MoleculeNet, split: str, seed: int) -> tuple[list[int
     return random_split()
 
 
+def select_examples(dataset, indices: list[int]):
+    return [dataset[idx] for idx in indices]
+
+
 class GraphClassifier(nn.Module):
     def __init__(self, model_name: str, in_dim: int, out_dim: int, hidden_dim: int = 128, layers: int = 3):
         super().__init__()
@@ -270,13 +356,13 @@ def run_seed(args: argparse.Namespace, seed: int, dataset: MoleculeNet, device: 
 
     total_start = time.perf_counter()
     train_idx, val_idx, test_idx = split_indices(dataset, args.split, seed)
-    train_loader = DataLoader(dataset[train_idx], batch_size=args.batch_size, shuffle=True)
-    val_loader = DataLoader(dataset[val_idx], batch_size=args.batch_size, shuffle=False)
-    test_loader = DataLoader(dataset[test_idx], batch_size=args.batch_size, shuffle=False)
+    train_loader = DataLoader(select_examples(dataset, train_idx), batch_size=args.batch_size, shuffle=True)
+    val_loader = DataLoader(select_examples(dataset, val_idx), batch_size=args.batch_size, shuffle=False)
+    test_loader = DataLoader(select_examples(dataset, test_idx), batch_size=args.batch_size, shuffle=False)
 
     sample = dataset[0]
     out_dim = get_targets(sample).size(1)
-    model = GraphClassifier(args.model, dataset.num_node_features, out_dim).to(device)
+    model = GraphClassifier(args.model, int(sample.x.size(-1)), out_dim).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
 
     best_val = -float("inf")
@@ -301,6 +387,10 @@ def run_seed(args: argparse.Namespace, seed: int, dataset: MoleculeNet, device: 
     return {
         "dataset": args.dataset,
         "model": args.model,
+        "use_chordless_encoding": args.use_chordless_encoding,
+        "use_cp": args.use_cp,
+        "use_cc": args.use_cc,
+        "k": args.k,
         "seed": seed,
         "split": args.split,
         "metric": "roc_auc",
@@ -318,6 +408,10 @@ def summary_row(args: argparse.Namespace, rows: list[dict]) -> dict:
     return {
         "dataset": args.dataset,
         "model": args.model,
+        "use_chordless_encoding": args.use_chordless_encoding,
+        "use_cp": args.use_cp,
+        "use_cc": args.use_cc,
+        "k": args.k,
         "split": args.split,
         "metric": "roc_auc",
         "mean": f"{float(np.nanmean(values)):.6f}",
@@ -339,20 +433,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--save_dir", default="results/moleculenet")
     parser.add_argument("--cache_dir", default="cache/moleculenet")
     parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+    parser.add_argument("--use_chordless_encoding", action="store_true")
+    parser.add_argument("--use_cp", action="store_true")
+    parser.add_argument("--use_cc", action="store_true")
+    parser.add_argument("--k", type=int, default=9)
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    if args.model == "CSGNN":
-        raise SystemExit(
-            "CSGNN MoleculeNet wiring is TODO: the current CSGNNConv expects precomputed CP/CC support "
-            "and has not yet been safely integrated with the molecular training backend."
-        )
     if args.epochs < 1:
         raise SystemExit("--epochs must be positive")
     if args.limit_graphs is not None and args.limit_graphs < 3:
         raise SystemExit("--limit_graphs must be at least 3 so train/val/test splits are non-empty")
+    if args.k < 1:
+        raise SystemExit("--k must be positive")
 
     device = select_device(args.device)
     print(f"Using device: {device}")
@@ -360,6 +455,7 @@ def main() -> None:
     dataset = MoleculeNet(root=str(cache_dir / args.dataset), name=args.dataset)
     if args.limit_graphs is not None:
         dataset = dataset[: args.limit_graphs]
+    dataset = maybe_add_chordless_features(dataset, args)
 
     rows = [run_seed(args, seed, dataset, device) for seed in args.seeds]
     save_dir = Path(args.save_dir)
