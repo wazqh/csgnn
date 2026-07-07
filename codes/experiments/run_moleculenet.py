@@ -203,6 +203,9 @@ def maybe_add_chordless_features(dataset, args: argparse.Namespace):
                 k=args.k,
                 cache_root=cache_root,
                 stats_root=stats_root,
+                use_cp=args.use_cp,
+                use_cc=args.use_cc,
+                path_enum_backend=args.path_enum_backend,
             )
             structural_x, cp_mean, cc_mean = chordless_node_features(data, payload, args.use_cp, args.use_cc, args.k)
         except Exception as exc:
@@ -687,6 +690,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--use_cp", action="store_true")
     parser.add_argument("--use_cc", action="store_true")
     parser.add_argument("--k", type=int, default=9)
+    parser.add_argument("--path_enum_backend", choices=["all_simple_paths_filter", "chordless_dfs_pruned"], default="all_simple_paths_filter")
     return parser.parse_args()
 
 

@@ -15,7 +15,17 @@ def graph_from_edge_index(num_nodes: int, edge_index):
     return graph
 
 
-def chordless_node_features(data, dataset: str, graph_id: str, k: int, use_cp: bool, use_cc: bool, cache_dir: str, save_dir: str):
+def chordless_node_features(
+    data,
+    dataset: str,
+    graph_id: str,
+    k: int,
+    use_cp: bool,
+    use_cc: bool,
+    cache_dir: str,
+    save_dir: str,
+    path_enum_backend: str = "all_simple_paths_filter",
+):
     payload = load_or_preprocess_graph(
         graph_from_edge_index(int(data.num_nodes), data.edge_index),
         dataset=dataset,
@@ -23,6 +33,9 @@ def chordless_node_features(data, dataset: str, graph_id: str, k: int, use_cp: b
         k=k,
         cache_root=Path(cache_dir) / "chordless",
         stats_root=Path(save_dir) / "preprocess_stats",
+        use_cp=use_cp,
+        use_cc=use_cc,
+        path_enum_backend=path_enum_backend,
     )
     pieces = []
     if use_cp:
