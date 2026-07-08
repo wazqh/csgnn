@@ -4,7 +4,7 @@ from pathlib import Path
 
 import torch
 
-from .preprocessing import load_or_preprocess_graph
+from .preprocessing import DEFAULT_PATH_ENUM_BACKEND, load_or_preprocess_graph
 
 
 def graph_from_edge_index(num_nodes: int, edge_index):
@@ -24,7 +24,7 @@ def chordless_node_features(
     use_cc: bool,
     cache_dir: str,
     save_dir: str,
-    path_enum_backend: str = "all_simple_paths_filter",
+    path_enum_backend: str = DEFAULT_PATH_ENUM_BACKEND,
 ):
     payload = load_or_preprocess_graph(
         graph_from_edge_index(int(data.num_nodes), data.edge_index),

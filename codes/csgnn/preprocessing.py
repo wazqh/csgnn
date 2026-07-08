@@ -39,6 +39,7 @@ STATS_FIELDS = [
 
 PATH_ENUM_BACKENDS = {"all_simple_paths_filter", "chordless_dfs_pruned"}
 CYCLE_ENUM_BACKEND = "networkx_chordless_cycles"
+DEFAULT_PATH_ENUM_BACKEND = "chordless_dfs_pruned"
 
 
 def _as_integer_graph(graph: nx.Graph) -> nx.Graph:
@@ -136,7 +137,7 @@ def _chordless_paths_dfs_pruned(graph: nx.Graph, k: int) -> tuple[Dict[int, torc
 def chordless_path_edges_by_hop(
     graph: nx.Graph,
     k: int,
-    path_enum_backend: str = "all_simple_paths_filter",
+    path_enum_backend: str = DEFAULT_PATH_ENUM_BACKEND,
 ) -> Dict[int, torch.Tensor]:
     edges_by_hop, _ = chordless_path_edges_by_hop_with_stats(graph, k, path_enum_backend)
     return edges_by_hop
@@ -145,7 +146,7 @@ def chordless_path_edges_by_hop(
 def chordless_path_edges_by_hop_with_stats(
     graph: nx.Graph,
     k: int,
-    path_enum_backend: str = "all_simple_paths_filter",
+    path_enum_backend: str = DEFAULT_PATH_ENUM_BACKEND,
 ) -> tuple[Dict[int, torch.Tensor], dict]:
     if path_enum_backend == "all_simple_paths_filter":
         return _chordless_paths_all_simple_paths_filter(graph, k)
@@ -195,7 +196,7 @@ def chord_edges_from_cycles(graph: nx.Graph, cycles: Sequence[Sequence[int]]) ->
 def preprocess_graph(
     graph: nx.Graph,
     k: int,
-    path_enum_backend: str = "all_simple_paths_filter",
+    path_enum_backend: str = DEFAULT_PATH_ENUM_BACKEND,
     cycle_enum_backend: str = CYCLE_ENUM_BACKEND,
 ) -> dict:
     start = time.perf_counter()
@@ -284,7 +285,7 @@ def _stats_row(dataset: str, graph_id: str, payload: dict, cache_path: Path) -> 
         "num_chord_edges": payload["num_chord_edges"],
         "preprocess_time_sec": f"{payload['preprocess_time']:.6f}",
         "cycle_enum_backend": payload.get("cycle_enum_backend", CYCLE_ENUM_BACKEND),
-        "path_enum_backend": payload.get("path_enum_backend", "all_simple_paths_filter"),
+        "path_enum_backend": payload.get("path_enum_backend", DEFAULT_PATH_ENUM_BACKEND),
         "cycle_length_bound": payload.get("cycle_length_bound", ""),
         "path_length_bound": payload.get("path_length_bound", ""),
         "num_cp_support_edges": payload.get("num_cp_support_edges", payload["num_cp"]),
@@ -309,7 +310,7 @@ def preprocessing_cache_subdir(
     use_cp: bool = True,
     use_cc: bool = True,
     cycle_enum_backend: str = CYCLE_ENUM_BACKEND,
-    path_enum_backend: str = "all_simple_paths_filter",
+    path_enum_backend: str = DEFAULT_PATH_ENUM_BACKEND,
     cycle_length_bound: int | None = None,
     path_length_bound: int | None = None,
 ) -> str:
@@ -333,7 +334,7 @@ def load_or_preprocess_graph(
     use_cp: bool = True,
     use_cc: bool = True,
     cycle_enum_backend: str = CYCLE_ENUM_BACKEND,
-    path_enum_backend: str = "all_simple_paths_filter",
+    path_enum_backend: str = DEFAULT_PATH_ENUM_BACKEND,
 ) -> dict:
     cache_root = Path(cache_root)
     stats_root = Path(stats_root)

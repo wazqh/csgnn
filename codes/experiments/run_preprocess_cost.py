@@ -13,7 +13,7 @@ from torch_geometric.datasets import MoleculeNet
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from csgnn.experiment_harness import ensure_dirs
-from csgnn.preprocessing import load_or_preprocess_graph, original_edge_index
+from csgnn.preprocessing import DEFAULT_PATH_ENUM_BACKEND, load_or_preprocess_graph, original_edge_index
 
 
 DATASETS = [
@@ -31,6 +31,30 @@ DATASETS = [
 ]
 MOLECULENET_DATASETS = {"BACE", "BBBP", "TOX21"}
 PATH_BACKENDS = ["all_simple_paths_filter", "chordless_dfs_pruned"]
+PILOT_FIELDS = [
+    "dataset",
+    "k",
+    "graph_id",
+    "num_nodes",
+    "num_edges",
+    "path_enum_backend",
+    "cycle_enum_backend",
+    "path_length_bound",
+    "cycle_length_bound",
+    "num_cp_support_edges",
+    "num_cc_support_edges",
+    "num_chordless_path_instances",
+    "num_chordless_path_endpoint_hop_supports",
+    "num_chordless_cycles",
+    "path_enum_time_sec",
+    "cycle_enum_time_sec",
+    "preprocess_time_sec",
+    "cache_hit",
+    "cache_miss",
+    "edge_index_preserved",
+    "run_status",
+    "error",
+]
 
 COMPARE_FIELDS = [
     "dataset",
@@ -251,6 +275,67 @@ def run_compare_path_backends(args: argparse.Namespace) -> None:
             raise SystemExit(f"Support mismatch detected for {args.dataset}; wrote {mismatch_path}")
 
 
+def run_single_backend_pilot(args: argparse.Namespace) -> None:
+    if args.dataset not in MOLECULENET_DATASETS:
+        raise NotImplementedError("Single-backend preprocessing pilot currently supports only BACE/BBBP/TOX21 MoleculeNet datasets.")
+    dataset = load_moleculenet(args)
+    rows = []
+    for idx, data in enumerate(dataset):
+        graph = graph_from_data(data)
+        try:
+            payload = load_or_preprocess_graph(
+                graph=graph,
+                dataset=args.dataset,
+                graph_id=str(idx),
+                k=args.k,
+                cache_root=Path(args.cache_dir) / "chordless",
+                stats_root=Path(args.save_dir) / "preprocess_stats",
+                use_cp=args.use_cp,
+                use_cc=args.use_cc,
+                path_enum_backend=args.path_enum_backend,
+            )
+            edge_index_preserved = torch.equal(payload["edge_index"].cpu(), original_edge_index(graph).cpu())
+            row = {
+                "dataset": args.dataset,
+                "k": args.k,
+                "graph_id": idx,
+                "num_nodes": graph.number_of_nodes(),
+                "num_edges": graph.number_of_edges(),
+                "path_enum_backend": payload.get("path_enum_backend", args.path_enum_backend),
+                "cycle_enum_backend": payload.get("cycle_enum_backend", ""),
+                "path_length_bound": payload.get("path_length_bound", ""),
+                "cycle_length_bound": payload.get("cycle_length_bound", ""),
+                "num_cp_support_edges": payload.get("num_cp_support_edges", payload.get("num_cp", "")),
+                "num_cc_support_edges": payload.get("num_cc_support_edges", payload.get("num_cc", "")),
+                "num_chordless_path_instances": payload.get("num_chordless_path_instances", ""),
+                "num_chordless_path_endpoint_hop_supports": payload.get("num_chordless_path_endpoint_hop_supports", ""),
+                "num_chordless_cycles": payload.get("num_chordless_cycles", ""),
+                "path_enum_time_sec": f"{float(payload.get('path_enum_time_sec', 0.0)):.9f}",
+                "cycle_enum_time_sec": f"{float(payload.get('cycle_enum_time_sec', 0.0)):.9f}",
+                "preprocess_time_sec": f"{float(payload.get('preprocess_time_sec', payload.get('preprocess_time', 0.0))):.9f}",
+                "cache_hit": payload.get("cache_hit", 0),
+                "cache_miss": payload.get("cache_miss", 0),
+                "edge_index_preserved": edge_index_preserved,
+                "run_status": "ok" if edge_index_preserved else "failed",
+                "error": "" if edge_index_preserved else "edge_index not preserved",
+            }
+        except Exception as exc:  # noqa: BLE001
+            row = {field: "" for field in PILOT_FIELDS}
+            row.update({
+                "dataset": args.dataset,
+                "k": args.k,
+                "graph_id": idx,
+                "run_status": "failed",
+                "error": str(exc),
+            })
+        rows.append(row)
+        if args.progress_every and (idx + 1) % args.progress_every == 0:
+            print(f"Processed {idx + 1}/{len(dataset)} graphs for {args.dataset} k={args.k} backend={args.path_enum_backend}")
+    out_path = Path(args.save_dir) / f"{args.dataset}_k{args.k}_{args.path_enum_backend}_preprocess_pilot.csv"
+    print(f"Pilot CSV: {out_path}")
+    write_csv(out_path, PILOT_FIELDS, rows)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Chordless preprocessing cost and backend comparison runner.")
     parser.add_argument("--dataset", choices=DATASETS, required=True)
@@ -262,7 +347,16 @@ def main() -> None:
     parser.add_argument("--use_cc", action="store_true")
     parser.add_argument("--compare_path_backends", action="store_true")
     parser.add_argument("--allow_mismatch", action="store_true")
-    parser.add_argument("--path_enum_backend", choices=PATH_BACKENDS, default="all_simple_paths_filter")
+    parser.add_argument(
+        "--path_enum_backend",
+        choices=PATH_BACKENDS,
+        default=DEFAULT_PATH_ENUM_BACKEND,
+        help=(
+            "Default path backend: chordless_dfs_pruned. Legacy path backend: "
+            "all_simple_paths_filter. The default is bounded-k DFS with chordlessness "
+            "pruning; it is not Uno-Satoh and does not claim output-sensitive per-path complexity."
+        ),
+    )
     parser.add_argument("--progress_every", type=int, default=0)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
@@ -283,7 +377,7 @@ def main() -> None:
     if args.compare_path_backends:
         run_compare_path_backends(args)
         return
-    raise NotImplementedError("Non-comparison preprocessing-cost pilots are not implemented yet.")
+    run_single_backend_pilot(args)
 
 
 if __name__ == "__main__":
