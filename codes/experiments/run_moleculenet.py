@@ -23,7 +23,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from csgnn.preprocessing import load_or_preprocess_graph
+from csgnn.preprocessing import DEFAULT_PATH_ENUM_BACKEND, load_or_preprocess_graph
 
 
 DATASETS = ["BACE", "BBBP", "TOX21"]
@@ -203,6 +203,9 @@ def maybe_add_chordless_features(dataset, args: argparse.Namespace):
                 k=args.k,
                 cache_root=cache_root,
                 stats_root=stats_root,
+                use_cp=args.use_cp,
+                use_cc=args.use_cc,
+                path_enum_backend=args.path_enum_backend,
             )
             structural_x, cp_mean, cc_mean = chordless_node_features(data, payload, args.use_cp, args.use_cc, args.k)
         except Exception as exc:
@@ -687,6 +690,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--use_cp", action="store_true")
     parser.add_argument("--use_cc", action="store_true")
     parser.add_argument("--k", type=int, default=9)
+    parser.add_argument(
+        "--path_enum_backend",
+        choices=["all_simple_paths_filter", "chordless_dfs_pruned"],
+        default=DEFAULT_PATH_ENUM_BACKEND,
+        help=(
+            "Default path backend: chordless_dfs_pruned. Legacy path backend: "
+            "all_simple_paths_filter. The default is bounded-k DFS with chordlessness "
+            "pruning; it is not Uno-Satoh and does not claim output-sensitive per-path complexity."
+        ),
+    )
     return parser.parse_args()
 
 
