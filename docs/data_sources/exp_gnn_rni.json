@@ -1,0 +1,15 @@
+{
+  "dataset": "EXP",
+  "downloaded_file_size_bytes": 643807,
+  "expected_num_designated_pairs": 600,
+  "expected_num_graphs": 1200,
+  "notes": "Checked-in codes/synthetic/data/EXP/EXP.txt is truncated; full EXP uses this validated project-local official source.",
+  "pair_protocol": "consecutive_designated_pairs",
+  "relative_source_path": "datasets/sources/GNN-RNI/Data/EXP/GRAPHSAT.txt",
+  "repository": "ralphabb/GNN-RNI",
+  "sha256": "16f24a5ad96400b2d53eb5cd2843fb2006e50ed67821f6c4abe5ae23100bf899",
+  "source_name": "GNN-RNI official repository",
+  "upstream_commit": "43c69c06462d3a165ba2b532d76cbc045fc767d7",
+  "validation_status": "ok",
+  "validation_timestamp": "2026-07-10T21:22:24"
+}
