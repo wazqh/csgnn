@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import csv
 
 from scripts import check_molecular_environment as envcheck
 
@@ -54,10 +55,14 @@ def test_constraints_file_contains_exact_numpy_and_rdkit_versions():
 
 
 def test_previous_abi_invalid_smoke_artifacts_are_absent_or_excluded():
-    for path in [
-        ROOT / "results" / "molhiv" / "smoke",
-        ROOT / "logs" / "molhiv" / "smoke",
-        ROOT / "cache" / "molhiv" / "smoke",
-        ROOT / "cache" / "molhiv" / "checkpoints" / "smoke",
-    ]:
-        assert not path.exists()
+    smoke_dir = ROOT / "results" / "molhiv" / "smoke"
+    if not smoke_dir.exists():
+        return
+    run_paths = sorted(smoke_dir.glob("molhiv_smoke_runs*.csv"))
+    assert run_paths
+    for path in run_paths:
+        for row in csv.DictReader(path.open(newline="", encoding="utf-8")):
+            assert row.get("environment_abi_status") == "compatible"
+            assert row.get("environment_preflight_passed") == "True"
+            assert row.get("smoke_only") == "True"
+            assert row.get("exclude_from_final_summary") == "True"

@@ -43,8 +43,9 @@ RUN_FIELDS = [
     "path_radius_K", "cycle_radius_R", "pathmask_backend", "path_enum_backend", "cycle_enum_backend",
     "num_chordless_cycles", "num_cp_support_edges", "num_cc_support_edges",
     "path_compile_time_sec", "cycle_enum_time_sec", "feature_build_time_sec", "preprocess_time_sec",
-    "train_time_sec", "eval_time_sec", "inference_time_sec", "total_time_sec",
+    "train_time_sec", "eval_time_sec", "inference_time_sec", "total_time_sec", "total_wall_time_sec",
     "peak_gpu_mem_mb", "peak_cpu_mem_mb", "cache_hit", "cache_miss",
+    "edge_index_preserved", "edge_attr_preserved",
     "device", "git_commit", "config_hash", "run_status", "error",
     "numpy_version", "rdkit_version", "ogb_version", "torch_version", "pyg_version",
     "environment_abi_status", "environment_preflight_passed",
@@ -476,6 +477,8 @@ def prepare_dataset(
     meta_out = dict(stats)
     meta_out.update(times)
     meta_out["preprocessing_failures"] = int(stats["edge_index_failures"] + stats["edge_attr_failures"])
+    meta_out["edge_index_preserved"] = int(stats["edge_index_failures"]) == 0
+    meta_out["edge_attr_preserved"] = int(stats["edge_attr_failures"]) == 0
     return rows, meta_out
 
 
@@ -602,6 +605,7 @@ def evaluate(
 
 def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
     env_meta = getattr(args, "environment_meta", molecular_environment_metadata(strict=True))
+    run_wall_start = time.perf_counter()
     dataset, split, evaluator = load_dataset(args.data_root)
     split_meta = {
         "smoke_subset_seed": "",
@@ -640,6 +644,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
         cache_dir=args.cache_dir,
         smoke=args.smoke,
     )
+    preprocess_wall_elapsed = time.perf_counter() - run_wall_start
     data_by_id = {int(data.graph_id): data for data in prepared}
     split_data = {key: [data_by_id[int(idx)] for idx in split[key].tolist() if int(idx) in data_by_id] for key in split}
     device = select_device(args.device)
@@ -663,7 +668,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
             cc_dim=cc_dim,
         ).to(device)
         optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-        total_start = time.perf_counter()
+        seed_wall_start = time.perf_counter()
         train_time = 0.0
         eval_time = 0.0
         best_valid = -math.inf
@@ -700,6 +705,8 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
         if test_eval["metric_status"] != "ok":
             metric_status = test_eval["metric_status"]
         inference_time = time.perf_counter() - i0
+        seed_wall_elapsed = time.perf_counter() - seed_wall_start
+        total_wall_time = preprocess_wall_elapsed + seed_wall_elapsed
         run_status = "smoke_metric_undefined" if metric_status != "ok" and args.smoke else "ok"
         meta = variant_metadata(args.variant)
         pathmask_backend = meta["pathmask_backend"] if meta["use_pathmask"] else "none"
@@ -747,20 +754,23 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
             "train_time_sec": f"{train_time:.6f}",
             "eval_time_sec": f"{eval_time:.6f}",
             "inference_time_sec": f"{inference_time:.6f}",
-            "total_time_sec": f"{time.perf_counter() - total_start:.6f}",
+            "total_time_sec": f"{total_wall_time:.6f}",
+            "total_wall_time_sec": f"{total_wall_time:.6f}",
             "peak_gpu_mem_mb": f"{peak_gpu_mem_mb(device):.3f}",
             "peak_cpu_mem_mb": "",
             "cache_hit": prep_meta.get("cache_hit", 0),
             "cache_miss": prep_meta.get("cache_miss", 0),
+            "edge_index_preserved": bool(prep_meta.get("edge_index_preserved", False)),
+            "edge_attr_preserved": bool(prep_meta.get("edge_attr_preserved", False)),
             "device": str(device),
             "git_commit": commit,
             "config_hash": cfg_hash,
             "run_status": run_status,
             "error": "",
             **env_meta,
-            "smoke_only": bool(args.smoke),
+            "smoke_only": bool(args.smoke or args.integration_smoke),
             "integration_smoke": bool(args.integration_smoke),
-            "exclude_from_final_summary": bool(args.smoke),
+            "exclude_from_final_summary": bool(args.smoke or args.integration_smoke),
             "limit_graphs": args.limit_graphs or "",
             "legacy_fidelity": "partial" if args.track == "legacy_reproduction" else "",
             **split_meta,

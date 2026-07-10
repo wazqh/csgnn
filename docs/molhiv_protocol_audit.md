@@ -59,6 +59,24 @@ ROC-AUC.
 The training loop selects checkpoints using validation ROC-AUC only. Test
 ROC-AUC is evaluated exactly once after restoring the validation-best state.
 
+## Timing Semantics
+
+MolHIV result rows use non-overlapping timing fields:
+
+- `preprocess_time_sec`: structural artifact construction/cache-load time.
+- `train_time_sec`: optimizer-step time across training batches.
+- `eval_time_sec`: validation evaluation time, including epoch validation and
+  final validation after restoring the best checkpoint.
+- `inference_time_sec`: final test evaluation time only.
+- `total_wall_time_sec`: wall-clock time from dataset/preprocessing start
+  through final test evaluation for the row. For backward compatibility,
+  `total_time_sec` is written with the same value.
+
+Older smoke rows before this schema update wrote `total_time_sec` from the
+training/evaluation section only, so `preprocess_time_sec + train_time_sec`
+could exceed `total_time_sec`. Those rows remain valid smoke-path checks but
+are not final timing records.
+
 ## Molecular Environment Preflight
 
 Every non-dry-run MolHIV command now runs a strict molecular environment

@@ -342,6 +342,45 @@ def test_run_rows_contain_environment_metadata():
         assert field in molhiv.RUN_FIELDS
 
 
+def test_run_rows_contain_edge_preservation_and_wall_time_metadata():
+    for field in ("edge_index_preserved", "edge_attr_preserved", "total_wall_time_sec"):
+        assert field in molhiv.RUN_FIELDS
+
+
+def test_prepare_dataset_reports_edge_preservation_booleans():
+    class FixtureDataset:
+        def __getitem__(self, idx):
+            return _mol_graph()
+
+    _, meta = molhiv.prepare_dataset(
+        FixtureDataset(),
+        [0],
+        variant="full_cem_bfs_cc",
+        path_radius=2,
+        cycle_radius=4,
+        cache_dir=ROOT / "tmp" / "tests" / "molhiv_prepare_dataset",
+    )
+    assert meta["edge_index_preserved"] is True
+    assert meta["edge_attr_preserved"] is True
+
+
+def test_integration_smoke_rows_are_excluded_from_final_summary():
+    rows = [{
+        "track": "unified_cem",
+        "dataset": "ogbg-molhiv",
+        "backbone": "GINE",
+        "variant": "base",
+        "seed": 0,
+        "valid_value": 0.5,
+        "test_value": 0.5,
+        "smoke_only": True,
+        "integration_smoke": True,
+        "exclude_from_final_summary": True,
+        "run_status": "ok",
+    }]
+    assert summarize_rows(rows) == []
+
+
 def test_molhiv_runner_aborts_before_training_on_failed_preflight():
     original = molhiv.build_molecular_environment_report
     try:
@@ -390,6 +429,15 @@ def test_gpu_script_invokes_strict_molecular_preflight():
     text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
     assert "check_molecular_environment.py" in text
     assert "--strict" in text
+
+
+def test_gpu_script_supports_integration_modes():
+    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
+    assert "integration-base)" in text
+    assert "integration-full-cem)" in text
+    integration_section = text.split("integration-base)", 1)[1].split("pilot-seeds012)", 1)[0]
+    assert "--integration_smoke" in integration_section
+    assert "--limit_graphs" not in integration_section
 
 
 def test_data_pilot_writes_all_expected_stats():
