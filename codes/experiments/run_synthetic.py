@@ -21,6 +21,7 @@ SYNTHETIC_ROOT = REPO_CODES / "synthetic"
 sys.path.insert(0, str(REPO_CODES))
 sys.path.insert(0, str(SYNTHETIC_ROOT))
 
+from csgnn.dataset_registry import resolve_exp_data_path
 from csgnn.experiment_harness import select_device, set_seed
 from csgnn.experiment_timing import peak_gpu_mem_mb
 from csgnn.synthetic_protocol import (
@@ -79,6 +80,11 @@ DETERMINISTIC_FIELDS = [
     "artifact_compile_time_sec",
     "artifact_cache_hit",
     "artifact_cache_miss",
+    "data_source",
+    "data_path",
+    "data_sha256",
+    "data_upstream_commit",
+    "data_validation_status",
     "git_commit",
     "config_hash",
     "run_status",
@@ -126,6 +132,11 @@ LEGACY_FIELDS = [
     "peak_gpu_mem_mb",
     "device",
     "quantile_method",
+    "data_source",
+    "data_path",
+    "data_sha256",
+    "data_upstream_commit",
+    "data_validation_status",
     "git_commit",
     "config_hash",
     "run_status",
@@ -242,8 +253,34 @@ def load_graphs_for_args(args: argparse.Namespace) -> tuple[list[tuple[str, nx.G
         sr_name=args.sr_name,
         limit_graphs=limit_graphs,
         limit_pairs=args.limit_pairs,
+        data_path=args.data_path,
+        allow_truncated_smoke=args.allow_truncated_smoke or args.smoke,
     )
     return slice_graphs(graphs, args.graph_start, args.graph_end), dataset_name, pair_protocol
+
+
+def data_provenance_for_args(args: argparse.Namespace) -> dict:
+    if args.dataset != "EXP":
+        return {
+            "data_source": "",
+            "data_path": "",
+            "data_sha256": "",
+            "data_upstream_commit": "",
+            "data_validation_status": "",
+        }
+    full_run = args.limit_graphs is None and args.limit_pairs is None and args.graph_start is None and args.graph_end is None
+    resolution = resolve_exp_data_path(
+        data_path=args.data_path,
+        full_run=full_run,
+        allow_truncated_smoke=args.allow_truncated_smoke or args.smoke or not full_run,
+    )
+    return {
+        "data_source": resolution.data_source,
+        "data_path": str(resolution.path),
+        "data_sha256": resolution.data_sha256,
+        "data_upstream_commit": resolution.data_upstream_commit,
+        "data_validation_status": resolution.data_validation_status,
+    }
 
 
 def run_config(args: argparse.Namespace) -> dict:
@@ -263,6 +300,8 @@ def run_config(args: argparse.Namespace) -> dict:
         "limit_pairs": args.limit_pairs,
         "graph_start": args.graph_start,
         "graph_end": args.graph_end,
+        "data_path": getattr(args, "data_path", None),
+        "allow_truncated_smoke": getattr(args, "allow_truncated_smoke", False),
     }
 
 
@@ -319,6 +358,7 @@ def run_deterministic(args: argparse.Namespace) -> tuple[list[dict], list[dict],
     phase_start = time.perf_counter()
     cfg_hash = config_hash(run_config(args))
     commit = git_commit(REPO_ROOT)
+    provenance = data_provenance_for_args(args)
     for method_idx, method in enumerate(selected_methods):
         if args.resume:
             checkpoint = read_checkpoint(args, method)
@@ -416,6 +456,7 @@ def run_deterministic(args: argparse.Namespace) -> tuple[list[dict], list[dict],
             "artifact_compile_time_sec": f"{float(result.get('artifact_compile_time_sec', 0.0)):.6f}",
             "artifact_cache_hit": result.get("artifact_cache_hit", 0),
             "artifact_cache_miss": result.get("artifact_cache_miss", 0),
+            **provenance,
             "git_commit": commit,
             "config_hash": cfg_hash,
             "run_status": status,
@@ -494,6 +535,7 @@ def run_legacy(args: argparse.Namespace) -> tuple[list[dict], list[dict], list[d
     distance_rows: list[dict] = []
     cfg_hash = config_hash(run_config(args))
     commit = git_commit(REPO_ROOT)
+    provenance = data_provenance_for_args(args)
     phase_start = time.perf_counter()
     for seed in args.seeds:
         if args.resume:
@@ -582,6 +624,7 @@ def run_legacy(args: argparse.Namespace) -> tuple[list[dict], list[dict], list[d
                 "peak_gpu_mem_mb": f"{mem:.3f}",
                 "device": str(device),
                 "quantile_method": compare["quantile_method"],
+                **provenance,
                 "git_commit": commit,
                 "config_hash": cfg_hash,
                 "run_status": status,
@@ -674,7 +717,13 @@ def write_production_estimate(args: argparse.Namespace) -> Path:
     probe_graphs, dataset_name, _ = load_graphs_for_args(args)
     full_load_error = ""
     try:
-        full_graphs, _, _ = load_synthetic_graphs(args.dataset, dataset_name=args.dataset_name, sr_name=args.sr_name)
+        full_graphs, _, _ = load_synthetic_graphs(
+            args.dataset,
+            dataset_name=args.dataset_name,
+            sr_name=args.sr_name,
+            data_path=args.data_path,
+            allow_truncated_smoke=args.allow_truncated_smoke,
+        )
         full_num_graphs = len(full_graphs)
     except Exception as exc:
         full_load_error = repr(exc)
@@ -811,6 +860,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--limit_pairs", type=int, default=None)
     parser.add_argument("--graph_start", type=int, default=None)
     parser.add_argument("--graph_end", type=int, default=None)
+    parser.add_argument("--data_path", default=None)
+    parser.add_argument("--allow_truncated_smoke", action="store_true")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--progress_every", type=int, default=0)
     parser.add_argument("--checkpoint_every", type=int, default=100)

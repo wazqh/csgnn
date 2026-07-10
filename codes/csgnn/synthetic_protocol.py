@@ -13,6 +13,7 @@ from typing import Iterable, Sequence
 import networkx as nx
 import torch
 
+from .dataset_registry import resolve_exp_data_path
 from .cem_preprocessing import bfs_hop_edge_index
 from .preprocessing import chordless_path_edges_by_hop_with_stats, cycle_pair_support, original_edge_index
 
@@ -83,8 +84,20 @@ def tensor_from_pairs(pairs: Iterable[tuple[int, int]]) -> torch.Tensor:
     return torch.tensor(ordered, dtype=torch.long).t().contiguous()
 
 
-def load_exp_graphs(limit_graphs: int | None = None, limit_pairs: int | None = None) -> list[tuple[str, nx.Graph]]:
-    path = SYNTHETIC_ROOT / "data" / "EXP" / "EXP.txt"
+def load_exp_graphs(
+    limit_graphs: int | None = None,
+    limit_pairs: int | None = None,
+    *,
+    data_path: str | Path | None = None,
+    allow_truncated_smoke: bool = False,
+) -> list[tuple[str, nx.Graph]]:
+    full_run = limit_graphs is None and limit_pairs is None
+    resolution = resolve_exp_data_path(
+        data_path=data_path,
+        full_run=full_run,
+        allow_truncated_smoke=allow_truncated_smoke or not full_run,
+    )
+    path = resolution.path
     max_graphs = limit_graphs
     if limit_pairs is not None:
         max_graphs = min(max_graphs or math.inf, int(limit_pairs) * 2)
@@ -146,9 +159,20 @@ def load_synthetic_graphs(
     sr_name: str | None = None,
     limit_graphs: int | None = None,
     limit_pairs: int | None = None,
+    data_path: str | Path | None = None,
+    allow_truncated_smoke: bool = False,
 ) -> tuple[list[tuple[str, nx.Graph]], str, str]:
     if dataset == "EXP":
-        return load_exp_graphs(limit_graphs=limit_graphs, limit_pairs=limit_pairs), "EXP", "designated_pairs"
+        return (
+            load_exp_graphs(
+                limit_graphs=limit_graphs,
+                limit_pairs=limit_pairs,
+                data_path=data_path,
+                allow_truncated_smoke=allow_truncated_smoke,
+            ),
+            "EXP",
+            "consecutive_designated_pairs",
+        )
     path = sr_file_for_dataset(dataset, dataset_name=dataset_name, sr_name=sr_name)
     pair_protocol = "all_unordered_pairs_by_signature" if dataset == "GRAPH8C" else "all_unordered_pairs_within_family"
     return load_graph6_family(path, limit_graphs=limit_graphs), path.name, pair_protocol

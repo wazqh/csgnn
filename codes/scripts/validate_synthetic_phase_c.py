@@ -41,6 +41,14 @@ def validate_rows(rows: list[dict], *, allow_smoke: bool = False) -> list[str]:
         for field in ("track", "protocol", "dataset", "pair_protocol", "num_graphs", "num_candidate_pairs", "run_status"):
             if row.get(field, "") == "":
                 errors.append(f"row {idx} missing {field}")
+        if row.get("config_hash", "") == "":
+            errors.append(f"row {idx} missing config_hash")
+        if row.get("dataset") == "EXP":
+            for field in ("data_source", "data_path", "data_sha256", "data_upstream_commit", "data_validation_status"):
+                if row.get(field, "") == "":
+                    errors.append(f"row {idx} missing EXP provenance field {field}")
+            if row.get("data_validation_status") != "ok":
+                errors.append(f"row {idx} EXP validation status is {row.get('data_validation_status')!r}")
         if row.get("run_status") == "checkpointed":
             errors.append(f"row {idx} is checkpointed, not complete")
         if row.get("track") == "unified_deterministic" and row.get("protocol") != "deterministic":

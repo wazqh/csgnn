@@ -26,4 +26,6 @@ Phase C separates deterministic structural refinement from legacy untrained-neur
 
 12. Protocol correction: EXP uses consecutive designated pairs only; GRAPH8C uses all unordered pairs with bucket/blockwise counting; SR files use all unordered pairs within a single family only.
 
-13. Current data integrity issue: the checked-in `EXP.txt` header declares 1200 graphs, but strict parsing reaches EOF inside graph 998. Therefore the repository copy cannot support the required 600-pair full EXP production run. Bounded `limit_pairs` smoke remains valid because it only reads the initial records.
+13. Data integrity issue: the checked-in `EXP.txt` header declares 1200 graphs, but strict parsing reaches EOF inside graph 998. Therefore the repository copy cannot support the required 600-pair full EXP production run. Bounded `limit_pairs` smoke remains valid only with `--allow_truncated_smoke` because it reads initial records before the malformed graph.
+
+14. Official EXP recovery: Phase C.2 validates `datasets/sources/GNN-RNI/Data/EXP/GRAPHSAT.txt` from upstream commit `43c69c06462d3a165ba2b532d76cbc045fc767d7`, SHA-256 `16f24a5ad96400b2d53eb5cd2843fb2006e50ed67821f6c4abe5ae23100bf899`. The official file has 1200 complete graphs and 600 consecutive designated pairs; the 998 complete graphs in the truncated local prefix match the official source exactly. Full EXP runs use the ignored validated copy at `datasets/validated/EXP/GRAPHSAT.txt`.

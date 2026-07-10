@@ -93,7 +93,22 @@ def test_graph8c_full_denominator_constant():
 
 
 def test_no_duplicate_result_rows():
-    rows = [{"track": "t", "protocol": "p", "dataset": "EXP", "pair_protocol": "designated_pairs", "num_graphs": "1200", "num_candidate_pairs": "600", "run_status": "ok", "method": "a"}]
+    rows = [{
+        "track": "t",
+        "protocol": "p",
+        "dataset": "EXP",
+        "pair_protocol": "designated_pairs",
+        "num_graphs": "1200",
+        "num_candidate_pairs": "600",
+        "run_status": "ok",
+        "method": "a",
+        "config_hash": "cfg",
+        "data_source": "GNN-RNI official repository",
+        "data_path": "datasets/validated/EXP/GRAPHSAT.txt",
+        "data_sha256": "sha",
+        "data_upstream_commit": "commit",
+        "data_validation_status": "ok",
+    }]
     assert validate_rows(rows) == []
 
 
