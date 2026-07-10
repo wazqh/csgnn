@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import random
+import subprocess
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -29,11 +30,44 @@ DETERMINISTIC_METHODS = [
     "full_cem_cp_min_cc",
 ]
 DEFAULT_EPSILON_GRID = [1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3]
+METHOD_GROUPS = {
+    "P": ["one_wl", "pathmask_bfs", "pathmask_cp_min", "pathmask_cp_flat"],
+    "C": ["cc_only", "full_cem_bfs_cc", "full_cem_cp_min_cc"],
+}
+CYCLE_AWARE_METHODS = set(METHOD_GROUPS["C"])
 
 
 def stable_digest(payload: object) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+def config_hash(payload: object) -> str:
+    return stable_digest(payload)
+
+
+def git_commit(repo_root: Path | None = None) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo_root or SYNTHETIC_ROOT.parents[1]),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        return result.stdout.strip()
+    except Exception:
+        return "unknown"
+
+
+def methods_for_group(method_group: str, methods: Sequence[str] | None = None) -> list[str]:
+    selected = list(methods or DETERMINISTIC_METHODS)
+    if method_group == "all":
+        return selected
+    if method_group not in METHOD_GROUPS:
+        raise ValueError(f"Unsupported method_group: {method_group}")
+    allowed = set(METHOD_GROUPS[method_group])
+    return [method for method in selected if method in allowed]
 
 
 def tensor_edge_set(edge_index: torch.Tensor | None) -> set[tuple[int, int]]:
@@ -61,12 +95,19 @@ def load_exp_graphs(limit_graphs: int | None = None, limit_pairs: int | None = N
         for idx in range(count):
             meta = handle.readline().strip().split()
             if not meta:
+                if max_graphs in (None, math.inf):
+                    raise RuntimeError(f"EXP file ended after {idx} graphs, header declares {total}")
                 break
             num_nodes = int(meta[0])
             graph = nx.Graph()
             graph.add_nodes_from(range(num_nodes))
             for row_idx in range(num_nodes):
-                row = handle.readline().strip().split()
+                line = handle.readline()
+                if not line:
+                    raise RuntimeError(
+                        f"EXP file ended inside graph {idx}: expected {num_nodes} node rows, got {row_idx}"
+                    )
+                row = line.strip().split()
                 for col in row[2:]:
                     graph.add_edge(row_idx, int(col))
             graphs.append((f"EXP_{idx}", graph))
@@ -111,6 +152,16 @@ def load_synthetic_graphs(
     path = sr_file_for_dataset(dataset, dataset_name=dataset_name, sr_name=sr_name)
     pair_protocol = "all_unordered_pairs_by_signature" if dataset == "GRAPH8C" else "all_unordered_pairs_within_family"
     return load_graph6_family(path, limit_graphs=limit_graphs), path.name, pair_protocol
+
+
+def slice_graphs(
+    graphs: list[tuple[str, nx.Graph]],
+    graph_start: int | None = None,
+    graph_end: int | None = None,
+) -> list[tuple[str, nx.Graph]]:
+    start = 0 if graph_start is None else int(graph_start)
+    end = len(graphs) if graph_end is None else int(graph_end)
+    return graphs[start:end]
 
 
 def designated_exp_pairs(num_graphs: int, limit_pairs: int | None = None) -> list[tuple[int, int]]:
@@ -201,6 +252,38 @@ def chordless_cycle_node_features(graph: nx.Graph, cycle_radius: int) -> tuple[l
     return cycles, feature.size(1), dict(sorted(length_dist.items())), feature
 
 
+def build_cycle_artifact_cache(
+    graphs: Sequence[tuple[str, nx.Graph]],
+    cycle_radius: int,
+) -> dict:
+    start = time.perf_counter()
+    artifacts = {}
+    total_cycles = 0
+    length_distribution: Counter[int] = Counter()
+    feature_dim = 0
+    for graph_idx, (_, raw_graph) in enumerate(graphs):
+        graph = nx.convert_node_labels_to_integers(raw_graph, ordering="sorted")
+        cycles, dim, length_dist, features = chordless_cycle_node_features(graph, cycle_radius)
+        artifacts[graph_idx] = {
+            "features": features,
+            "num_chordless_cycles": len(cycles),
+            "cycle_feature_dim": dim,
+            "cycle_length_distribution": length_dist,
+        }
+        total_cycles += len(cycles)
+        feature_dim = max(feature_dim, dim)
+        length_distribution.update(length_dist)
+    return {
+        "artifacts": artifacts,
+        "artifact_compile_time_sec": time.perf_counter() - start,
+        "artifact_cache_hit": 0,
+        "artifact_cache_miss": len(graphs),
+        "num_chordless_cycles": total_cycles,
+        "cycle_feature_dim": feature_dim,
+        "cycle_length_distribution": dict(sorted(length_distribution.items())),
+    }
+
+
 def graph_relations(graph: nx.Graph, method: str, k: int) -> tuple[dict[int, torch.Tensor], torch.Tensor | None]:
     if method == "one_wl" or method == "cc_only":
         return {1: original_edge_index(graph)}, None
@@ -221,6 +304,7 @@ def deterministic_signatures(
     k: int,
     cycle_radius: int,
     max_rounds: int = 10,
+    cycle_artifact_cache: dict | None = None,
 ) -> dict:
     preprocess_start = time.perf_counter()
     rels = []
@@ -234,11 +318,18 @@ def deterministic_signatures(
         relation, flat = graph_relations(graph, method, k)
         rels.append(relation)
         flats.append(flat)
-        if method in {"cc_only", "full_cem_bfs_cc", "full_cem_cp_min_cc"}:
-            cycles, dim, length_dist, features = chordless_cycle_node_features(graph, cycle_radius)
-            num_chordless_cycles += len(cycles)
-            cycle_feature_dim = dim
-            cycle_length_distribution.update(length_dist)
+        if method in CYCLE_AWARE_METHODS:
+            if cycle_artifact_cache is not None:
+                artifact = cycle_artifact_cache["artifacts"][len(cycle_features)]
+                features = artifact["features"]
+                num_chordless_cycles += int(artifact["num_chordless_cycles"])
+                cycle_feature_dim = max(cycle_feature_dim, int(artifact["cycle_feature_dim"]))
+                cycle_length_distribution.update(artifact["cycle_length_distribution"])
+            else:
+                cycles, dim, length_dist, features = chordless_cycle_node_features(graph, cycle_radius)
+                num_chordless_cycles += len(cycles)
+                cycle_feature_dim = dim
+                cycle_length_distribution.update(length_dist)
             cycle_features.append(features)
         else:
             cycle_features.append(torch.zeros((graph.number_of_nodes(), 0), dtype=torch.long))
@@ -292,6 +383,9 @@ def deterministic_signatures(
         "num_chordless_cycles": num_chordless_cycles,
         "cycle_feature_dim": cycle_feature_dim,
         "cycle_length_distribution": dict(sorted(cycle_length_distribution.items())),
+        "artifact_compile_time_sec": float(cycle_artifact_cache.get("artifact_compile_time_sec", 0.0)) if cycle_artifact_cache else 0.0,
+        "artifact_cache_hit": int(cycle_artifact_cache.get("artifact_cache_hit", 0)) if cycle_artifact_cache else 0,
+        "artifact_cache_miss": int(cycle_artifact_cache.get("artifact_cache_miss", 0)) if cycle_artifact_cache else 0,
     }
 
 

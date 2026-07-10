@@ -25,3 +25,5 @@ Phase C separates deterministic structural refinement from legacy untrained-neur
 11. Previous smoke issue: the old runner used `torch.pdist` over all loaded embeddings, so four EXP graphs became six unordered pairs. This is incorrect for EXP.
 
 12. Protocol correction: EXP uses consecutive designated pairs only; GRAPH8C uses all unordered pairs with bucket/blockwise counting; SR files use all unordered pairs within a single family only.
+
+13. Current data integrity issue: the checked-in `EXP.txt` header declares 1200 graphs, but strict parsing reaches EOF inside graph 998. Therefore the repository copy cannot support the required 600-pair full EXP production run. Bounded `limit_pairs` smoke remains valid because it only reads the initial records.

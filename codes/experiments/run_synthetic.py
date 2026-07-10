@@ -7,6 +7,7 @@ import math
 import statistics
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
@@ -24,19 +25,25 @@ from csgnn.experiment_harness import select_device, set_seed
 from csgnn.experiment_timing import peak_gpu_mem_mb
 from csgnn.synthetic_protocol import (
     CYCLE_ENUM_BACKEND,
+    CYCLE_AWARE_METHODS,
     DEFAULT_EPSILON_GRID,
     DETERMINISTIC_METHODS,
     PATH_ENUM_BACKEND,
     available_sr_files,
     blockwise_threshold_counts,
+    build_cycle_artifact_cache,
     candidate_pair_count,
     candidate_pairs,
     collision_buckets,
     collision_count_from_signatures,
+    config_hash,
     deterministic_signatures,
     failed_pair_samples,
+    git_commit,
     load_synthetic_graphs,
+    methods_for_group,
     pair_protocol_for_dataset,
+    slice_graphs,
 )
 from networks.model import CSGNN
 from utils.dataset import CSDataset
@@ -69,6 +76,11 @@ DETERMINISTIC_FIELDS = [
     "cycle_feature_dim",
     "num_chordless_cycles",
     "cycle_length_distribution_json",
+    "artifact_compile_time_sec",
+    "artifact_cache_hit",
+    "artifact_cache_miss",
+    "git_commit",
+    "config_hash",
     "run_status",
     "error",
 ]
@@ -114,6 +126,8 @@ LEGACY_FIELDS = [
     "peak_gpu_mem_mb",
     "device",
     "quantile_method",
+    "git_commit",
+    "config_hash",
     "run_status",
     "error",
 ]
@@ -151,13 +165,48 @@ MANIFEST_FIELDS = [
     "status",
 ]
 
+ESTIMATE_FIELDS = [
+    "dataset",
+    "method_group",
+    "num_probe_graphs",
+    "full_num_graphs",
+    "cold_cache_sec",
+    "warm_cache_sec",
+    "estimated_full_cold_sec",
+    "estimated_full_warm_sec",
+    "estimated_cache_size_mb",
+    "estimated_peak_memory_mb",
+    "estimate_method",
+    "command",
+]
 
-def write_csv(path: Path, fieldnames: list[str], rows: Iterable[dict]) -> None:
+EXECUTION_FIELDS = [
+    "track",
+    "dataset",
+    "method",
+    "seed",
+    "epsilon",
+    "status",
+    "checkpoint_path",
+    "result_path",
+    "log_path",
+    "start_time",
+    "end_time",
+    "runtime_sec",
+    "device",
+    "notes",
+]
+
+
+def write_csv(path: Path, fieldnames: list[str], rows: Iterable[dict], atomic: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as handle:
+    target = path.with_suffix(path.suffix + ".partial") if atomic else path
+    with target.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
+    if atomic:
+        target.replace(path)
 
 
 def unique_path(path: Path, resume: bool = False, skip_completed: bool = False) -> Path:
@@ -187,13 +236,69 @@ def load_graphs_for_args(args: argparse.Namespace) -> tuple[list[tuple[str, nx.G
     limit_graphs = args.limit_graphs
     if args.smoke and limit_graphs is None:
         limit_graphs = 4 if args.dataset == "EXP" else 64
-    return load_synthetic_graphs(
+    graphs, dataset_name, pair_protocol = load_synthetic_graphs(
         args.dataset,
         dataset_name=args.dataset_name,
         sr_name=args.sr_name,
         limit_graphs=limit_graphs,
         limit_pairs=args.limit_pairs,
     )
+    return slice_graphs(graphs, args.graph_start, args.graph_end), dataset_name, pair_protocol
+
+
+def run_config(args: argparse.Namespace) -> dict:
+    return {
+        "protocol": args.protocol,
+        "dataset": args.dataset,
+        "dataset_name": args.dataset_name,
+        "sr_name": args.sr_name,
+        "methods": args.methods,
+        "method_group": args.method_group,
+        "K": args.K,
+        "R": args.cycle_radius,
+        "seeds": args.seeds,
+        "epsilon_grid": args.epsilon_grid,
+        "pair_block_size": args.pair_block_size,
+        "limit_graphs": args.limit_graphs,
+        "limit_pairs": args.limit_pairs,
+        "graph_start": args.graph_start,
+        "graph_end": args.graph_end,
+    }
+
+
+def checkpoint_path(args: argparse.Namespace, method: str, seed: int | str = "") -> Path:
+    cfg_hash = config_hash(run_config(args) | {"method": method, "seed": seed})
+    track = "unified_deterministic" if args.protocol == "deterministic" else "legacy_reproduction"
+    name = f"{track}_{args.dataset}_{method}_K{args.K}_R{args.cycle_radius}_seed{seed}_{cfg_hash}.json"
+    return Path(args.cache_dir) / "checkpoints" / name
+
+
+def write_checkpoint(args: argparse.Namespace, method: str, payload: dict, seed: int | str = "") -> Path:
+    path = checkpoint_path(args, method, seed)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_hash = config_hash(run_config(args) | {"method": method, "seed": seed})
+    payload = dict(payload)
+    payload.update({
+        "configuration_hash": cfg_hash,
+        "git_commit": git_commit(REPO_ROOT),
+        "protocol": args.protocol,
+        "dataset": args.dataset,
+        "method": method,
+        "seed": seed,
+    })
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    return path
+
+
+def read_checkpoint(args: argparse.Namespace, method: str, seed: int | str = "") -> dict | None:
+    path = checkpoint_path(args, method, seed)
+    if not path.exists():
+        return None
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    expected = config_hash(run_config(args) | {"method": method, "seed": seed})
+    if payload.get("configuration_hash") != expected:
+        raise RuntimeError(f"Checkpoint config hash mismatch for {path}")
+    return payload
 
 
 def run_deterministic(args: argparse.Namespace) -> tuple[list[dict], list[dict], list[dict]]:
@@ -207,9 +312,36 @@ def run_deterministic(args: argparse.Namespace) -> tuple[list[dict], list[dict],
     rows: list[dict] = []
     collision_rows: list[dict] = []
     signatures_by_method: dict[str, list[str]] = {}
-    for method in args.methods:
+    selected_methods = methods_for_group(args.method_group, args.methods)
+    cycle_cache = None
+    if any(method in CYCLE_AWARE_METHODS for method in selected_methods):
+        cycle_cache = build_cycle_artifact_cache(graphs, args.cycle_radius)
+    phase_start = time.perf_counter()
+    cfg_hash = config_hash(run_config(args))
+    commit = git_commit(REPO_ROOT)
+    for method_idx, method in enumerate(selected_methods):
+        if args.resume:
+            checkpoint = read_checkpoint(args, method)
+            if checkpoint and checkpoint.get("run_status") == "ok":
+                rows.extend(checkpoint.get("rows", []))
+                collision_rows.extend(checkpoint.get("collision_rows", []))
+                continue
         if method not in DETERMINISTIC_METHODS:
             raise NotImplementedError(f"Deterministic method {method!r} is not implemented")
+        if args.progress_every:
+            print(json.dumps({
+                "dataset": args.dataset,
+                "method": method,
+                "processed_graphs": len(graphs),
+                "total_graphs": len(graphs),
+                "processed_pairs": expected_denominator,
+                "elapsed_sec": time.perf_counter() - phase_start,
+                "avg_sec_per_graph": (time.perf_counter() - phase_start) / max(1, len(graphs)),
+                "estimated_remaining_sec": 0,
+                "cache_hits": int(cycle_cache.get("artifact_cache_hit", 0)) if cycle_cache else 0,
+                "cache_misses": int(cycle_cache.get("artifact_cache_miss", 0)) if cycle_cache else 0,
+                "current_output_path": str(output_paths(args)["runs"]),
+            }))
         total_start = time.perf_counter()
         error = ""
         status = "ok"
@@ -220,6 +352,7 @@ def run_deterministic(args: argparse.Namespace) -> tuple[list[dict], list[dict],
                 k=args.K,
                 cycle_radius=args.cycle_radius,
                 max_rounds=args.max_rounds,
+                cycle_artifact_cache=cycle_cache if method in CYCLE_AWARE_METHODS else None,
             )
             signatures = result["signatures"]
             signatures_by_method[method] = signatures
@@ -253,7 +386,7 @@ def run_deterministic(args: argparse.Namespace) -> tuple[list[dict], list[dict],
             status = "error"
             error = repr(exc)
         total_time = time.perf_counter() - total_start
-        rows.append({
+        row = {
             "track": "unified_deterministic",
             "protocol": "deterministic",
             "dataset": args.dataset,
@@ -280,9 +413,24 @@ def run_deterministic(args: argparse.Namespace) -> tuple[list[dict], list[dict],
             "cycle_feature_dim": result["cycle_feature_dim"],
             "num_chordless_cycles": result["num_chordless_cycles"],
             "cycle_length_distribution_json": json.dumps(result["cycle_length_distribution"], sort_keys=True),
+            "artifact_compile_time_sec": f"{float(result.get('artifact_compile_time_sec', 0.0)):.6f}",
+            "artifact_cache_hit": result.get("artifact_cache_hit", 0),
+            "artifact_cache_miss": result.get("artifact_cache_miss", 0),
+            "git_commit": commit,
+            "config_hash": cfg_hash,
             "run_status": status,
             "error": error,
-        })
+        }
+        rows.append(row)
+        method_collision_rows = [item for item in collision_rows if item["method"] == method]
+        ckpt_path = write_checkpoint(args, method, {"run_status": status, "rows": [row], "collision_rows": method_collision_rows})
+        if args.max_wall_minutes > 0 and (time.perf_counter() - phase_start) >= args.max_wall_minutes * 60:
+            row = dict(row)
+            row["run_status"] = "checkpointed"
+            row["error"] = f"max_wall_minutes reached; checkpoint={ckpt_path}"
+            rows[-1] = row
+            write_checkpoint(args, method, {"run_status": "checkpointed", "rows": [row], "collision_rows": method_collision_rows})
+            return rows, collision_rows, []
 
     if {"pathmask_bfs", "pathmask_cp_min"}.issubset(signatures_by_method):
         if signatures_by_method["pathmask_bfs"] != signatures_by_method["pathmask_cp_min"]:
@@ -304,7 +452,6 @@ def legacy_embeddings(args: argparse.Namespace, graphs: list[tuple[str, nx.Graph
     old_dtype = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
     try:
-        set_seed(seed)
         if device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(device)
         preprocess_start = time.perf_counter()
@@ -323,6 +470,7 @@ def legacy_embeddings(args: argparse.Namespace, graphs: list[tuple[str, nx.Graph
             predict=False,
             device=device,
         ).to(device)
+        torch.manual_seed(seed)
         model.reset_parameters()
         model.eval()
         embedding_start = time.perf_counter()
@@ -344,7 +492,17 @@ def run_legacy(args: argparse.Namespace) -> tuple[list[dict], list[dict], list[d
     rows: list[dict] = []
     sample_rows: list[dict] = []
     distance_rows: list[dict] = []
+    cfg_hash = config_hash(run_config(args))
+    commit = git_commit(REPO_ROOT)
+    phase_start = time.perf_counter()
     for seed in args.seeds:
+        if args.resume:
+            checkpoint = read_checkpoint(args, "legacy_csgnn_original", seed)
+            if checkpoint and checkpoint.get("run_status") == "ok":
+                rows.extend(checkpoint.get("rows", []))
+                sample_rows.extend(checkpoint.get("sample_rows", []))
+                distance_rows.extend(checkpoint.get("distance_rows", []))
+                continue
         status = "ok"
         error = ""
         total_start = time.perf_counter()
@@ -424,11 +582,27 @@ def run_legacy(args: argparse.Namespace) -> tuple[list[dict], list[dict], list[d
                 "peak_gpu_mem_mb": f"{mem:.3f}",
                 "device": str(device),
                 "quantile_method": compare["quantile_method"],
+                "git_commit": commit,
+                "config_hash": cfg_hash,
                 "run_status": status,
                 "error": error,
             }
             rows.append(row)
             distance_rows.append(row.copy())
+        seed_rows = [row for row in rows if str(row["seed"]) == str(seed)]
+        seed_samples = [row for row in sample_rows if str(row["seed"]) == str(seed)]
+        seed_distance = [row for row in distance_rows if str(row["seed"]) == str(seed)]
+        write_checkpoint(
+            args,
+            "legacy_csgnn_original",
+            {"run_status": status, "rows": seed_rows, "sample_rows": seed_samples, "distance_rows": seed_distance},
+            seed,
+        )
+        if args.max_wall_minutes > 0 and (time.perf_counter() - phase_start) >= args.max_wall_minutes * 60:
+            for row in seed_rows:
+                row["run_status"] = "checkpointed"
+                row["error"] = "max_wall_minutes reached"
+            return rows, sample_rows, distance_rows
     return rows, sample_rows, distance_rows
 
 
@@ -495,6 +669,113 @@ def write_dry_run_manifest(args: argparse.Namespace) -> Path:
     return path
 
 
+def write_production_estimate(args: argparse.Namespace) -> Path:
+    rows = []
+    probe_graphs, dataset_name, _ = load_graphs_for_args(args)
+    full_load_error = ""
+    try:
+        full_graphs, _, _ = load_synthetic_graphs(args.dataset, dataset_name=args.dataset_name, sr_name=args.sr_name)
+        full_num_graphs = len(full_graphs)
+    except Exception as exc:
+        full_load_error = repr(exc)
+        full_num_graphs = 0
+    group = args.method_group
+    start = time.perf_counter()
+    if args.protocol == "deterministic":
+        cycle_cache = build_cycle_artifact_cache(probe_graphs, args.cycle_radius) if group in {"C", "all"} else None
+        elapsed = time.perf_counter() - start
+    else:
+        elapsed = 0.0
+        cycle_cache = None
+    scale = full_num_graphs / max(1, len(probe_graphs)) if full_num_graphs else 0.0
+    rows.append({
+        "dataset": args.dataset,
+        "method_group": group,
+        "num_probe_graphs": len(probe_graphs),
+        "full_num_graphs": full_num_graphs,
+        "cold_cache_sec": f"{elapsed:.6f}",
+        "warm_cache_sec": "0.000000",
+        "estimated_full_cold_sec": f"{elapsed * scale:.6f}",
+        "estimated_full_warm_sec": "estimated",
+        "estimated_cache_size_mb": "estimated",
+        "estimated_peak_memory_mb": "estimated",
+        "estimate_method": f"blocked_full_load:{full_load_error}" if full_load_error else "linear_probe_scaling",
+        "command": " ".join(sys.argv),
+    })
+    path = REPO_ROOT / "results" / "synthetic_phase_c" / "phase_c_production_estimate.csv"
+    existing = []
+    if path.exists():
+        with path.open("r", newline="", encoding="utf-8") as handle:
+            existing = list(csv.DictReader(handle))
+    write_csv(path, ESTIMATE_FIELDS, existing + rows)
+    return path
+
+
+def append_execution_manifest(
+    args: argparse.Namespace,
+    rows: list[dict],
+    result_path: Path,
+    log_path: Path,
+    start_time: str,
+    end_time: str,
+    runtime_sec: float,
+) -> Path:
+    manifest_path = REPO_ROOT / "results" / "synthetic_phase_c" / "phase_c_execution_manifest.csv"
+    existing = []
+    if manifest_path.exists():
+        with manifest_path.open("r", newline="", encoding="utf-8") as handle:
+            existing = list(csv.DictReader(handle))
+
+    entries = []
+    for row in rows:
+        if args.protocol == "deterministic":
+            method = row.get("method", "")
+            seed = ""
+            epsilon = ""
+            checkpoint = checkpoint_path(args, method)
+            device = "cpu"
+        else:
+            method = row.get("model", "")
+            seed = str(row.get("seed", ""))
+            epsilon = str(row.get("epsilon", ""))
+            checkpoint = checkpoint_path(args, "legacy_csgnn_original", seed)
+            device = row.get("device", "")
+        entries.append({
+            "track": row.get("track", ""),
+            "dataset": row.get("dataset", args.dataset),
+            "method": method,
+            "seed": seed,
+            "epsilon": epsilon,
+            "status": row.get("run_status", ""),
+            "checkpoint_path": str(checkpoint),
+            "result_path": str(result_path),
+            "log_path": str(log_path),
+            "start_time": start_time,
+            "end_time": end_time,
+            "runtime_sec": f"{runtime_sec:.6f}",
+            "device": device,
+            "notes": row.get("error", ""),
+        })
+
+    seen = set()
+    merged = []
+    for entry in existing + entries:
+        key = (
+            entry.get("track"),
+            entry.get("dataset"),
+            entry.get("method"),
+            entry.get("seed"),
+            entry.get("epsilon"),
+            entry.get("result_path"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(entry)
+    write_csv(manifest_path, EXECUTION_FIELDS, merged)
+    return manifest_path
+
+
 def output_paths(args: argparse.Namespace) -> dict[str, Path]:
     save_root = phase_root(Path(args.save_dir), args.protocol)
     if args.protocol == "deterministic":
@@ -518,6 +799,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dataset_name", default=None)
     parser.add_argument("--sr_name", default=None)
     parser.add_argument("--methods", nargs="+", default=DETERMINISTIC_METHODS)
+    parser.add_argument("--method_group", choices=["P", "C", "all"], default="all")
     parser.add_argument("--model", default="CSGNN")
     parser.add_argument("--K", "--k", dest="K", type=int, default=3)
     parser.add_argument("--cycle_radius", "--radius", dest="cycle_radius", type=int, default=6)
@@ -527,15 +809,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max_rounds", type=int, default=10)
     parser.add_argument("--limit_graphs", type=int, default=None)
     parser.add_argument("--limit_pairs", type=int, default=None)
+    parser.add_argument("--graph_start", type=int, default=None)
+    parser.add_argument("--graph_end", type=int, default=None)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--progress_every", type=int, default=0)
+    parser.add_argument("--checkpoint_every", type=int, default=100)
+    parser.add_argument("--max_wall_minutes", type=float, default=0.0)
     parser.add_argument("--save_dir", default=str(REPO_ROOT / "results" / "synthetic_phase_c"))
     parser.add_argument("--log_dir", default=str(REPO_ROOT / "logs" / "synthetic_phase_c"))
     parser.add_argument("--cache_dir", default=str(REPO_ROOT / "cache" / "synthetic_phase_c"))
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--dry_run", action="store_true")
+    parser.add_argument("--production_estimate", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--skip_completed", action="store_true")
+    parser.add_argument("--atomic_write", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--threshold", type=float, default=None, help="Backward-compatible alias; prefer --epsilon_grid.")
     parser.add_argument("--untrained", action="store_true", default=True)
     parser.add_argument("--identity_aggregation", action="store_true")
@@ -554,32 +842,57 @@ def main(argv: list[str] | None = None) -> int:
         path = write_dry_run_manifest(args)
         print(f"dry_run_manifest={path}")
         return 0
+    if args.production_estimate:
+        path = write_production_estimate(args)
+        print(f"production_estimate={path}")
+        return 0
 
     log_root = phase_root(Path(args.log_dir), args.protocol)
     log_root.mkdir(parents=True, exist_ok=True)
     log_path = unique_path(log_root / f"synthetic_{args.protocol}_{args.dataset}.log", args.resume, args.skip_completed)
     start = time.perf_counter()
+    start_time = datetime.now().isoformat(timespec="seconds")
     try:
         if args.protocol == "deterministic":
             rows, collisions, _ = run_deterministic(args)
             paths = output_paths(args)
-            write_csv(paths["runs"], DETERMINISTIC_FIELDS, rows)
-            write_csv(paths["summary"], DETERMINISTIC_FIELDS, summarize_deterministic(rows))
-            write_csv(paths["collisions"], COLLISION_FIELDS, collisions)
+            write_csv(paths["runs"], DETERMINISTIC_FIELDS, rows, atomic=args.atomic_write)
+            write_csv(paths["summary"], DETERMINISTIC_FIELDS, summarize_deterministic(rows), atomic=args.atomic_write)
+            write_csv(paths["collisions"], COLLISION_FIELDS, collisions, atomic=args.atomic_write)
+            manifest_path = append_execution_manifest(
+                args,
+                rows,
+                paths["runs"],
+                log_path,
+                start_time,
+                datetime.now().isoformat(timespec="seconds"),
+                time.perf_counter() - start,
+            )
             print(f"deterministic_runs={paths['runs']}")
             print(f"deterministic_summary={paths['summary']}")
             print(f"deterministic_collisions={paths['collisions']}")
+            print(f"execution_manifest={manifest_path}")
         else:
             rows, samples, distance_rows = run_legacy(args)
             paths = output_paths(args)
-            write_csv(paths["runs"], LEGACY_FIELDS, rows)
-            write_csv(paths["summary"], LEGACY_FIELDS, summarize_legacy(rows))
-            write_csv(paths["failed_samples"], FAILED_SAMPLE_FIELDS, samples)
-            write_csv(paths["distance_summary"], LEGACY_FIELDS, distance_rows)
+            write_csv(paths["runs"], LEGACY_FIELDS, rows, atomic=args.atomic_write)
+            write_csv(paths["summary"], LEGACY_FIELDS, summarize_legacy(rows), atomic=args.atomic_write)
+            write_csv(paths["failed_samples"], FAILED_SAMPLE_FIELDS, samples, atomic=args.atomic_write)
+            write_csv(paths["distance_summary"], LEGACY_FIELDS, distance_rows, atomic=args.atomic_write)
+            manifest_path = append_execution_manifest(
+                args,
+                rows,
+                paths["runs"],
+                log_path,
+                start_time,
+                datetime.now().isoformat(timespec="seconds"),
+                time.perf_counter() - start,
+            )
             print(f"legacy_runs={paths['runs']}")
             print(f"legacy_summary={paths['summary']}")
             print(f"legacy_failed_samples={paths['failed_samples']}")
             print(f"legacy_distance_summary={paths['distance_summary']}")
+            print(f"execution_manifest={manifest_path}")
         status = "ok"
         error = ""
     except Exception as exc:
