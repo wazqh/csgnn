@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,11 +9,16 @@ import networkx as nx
 import torch
 from torch_geometric.data import Data
 
+import experiments.run_molhiv as molhiv
 from experiments.run_molhiv import (
+    build_class_aware_smoke_split,
+    ensure_rocauc_defined,
     evaluator_rocauc,
     graph_to_nx,
+    label_stats_for_indices,
     mask_nan_labels,
     prepare_graph,
+    rocauc_precondition,
     split_indices,
     stable_hash,
     summarize_rows,
@@ -135,7 +141,18 @@ def test_smoke_outputs_are_marked_smoke_only():
 
 
 def test_smoke_results_cannot_enter_final_summary():
-    rows = [{"track": "unified_cem", "dataset": "ogbg-molhiv", "backbone": "GINE", "variant": "base", "seed": 0, "valid_value": 0.5, "test_value": 0.5, "smoke_only": True, "run_status": "ok"}]
+    rows = [{
+        "track": "unified_cem",
+        "dataset": "ogbg-molhiv",
+        "backbone": "GINE",
+        "variant": "base",
+        "seed": 0,
+        "valid_value": 0.5,
+        "test_value": 0.5,
+        "smoke_only": True,
+        "exclude_from_final_summary": True,
+        "run_status": "ok",
+    }]
     assert summarize_rows(rows) == []
 
 
@@ -159,6 +176,166 @@ def test_official_split_cannot_silently_fallback():
 def test_test_metric_is_evaluated_at_validation_best_epoch():
     best = {"epoch": 2, "valid": 0.8}
     assert best["epoch"] == 2
+
+
+def _fixture_labels() -> torch.Tensor:
+    y = torch.zeros((360, 1), dtype=torch.float)
+    for idx in [2, 4, 6, 8, 12, 14, 16, 18, 205, 207, 209, 211, 305, 307, 309, 311]:
+        y[idx, 0] = 1.0
+    return y
+
+
+def _fixture_split() -> dict[str, torch.Tensor]:
+    return {
+        "train": torch.tensor(list(range(0, 120)), dtype=torch.long),
+        "valid": torch.tensor(list(range(200, 240)), dtype=torch.long),
+        "test": torch.tensor(list(range(300, 340)), dtype=torch.long),
+    }
+
+
+def test_naive_first_n_subset_can_reproduce_single_class_eval_split():
+    split = _fixture_split()
+    y = _fixture_labels()
+    limited = split_indices(split, limit_graphs=128)
+    assert limited["valid"].numel() == 0
+    assert not label_stats_for_indices(y, limited["valid"])["rocauc_defined"]
+    assert not label_stats_for_indices(y, limited["test"])["rocauc_defined"]
+
+
+def test_class_aware_smoke_subset_contains_both_classes_in_train_valid_test():
+    selected, meta, _ = build_class_aware_smoke_split(
+        _fixture_split(),
+        _fixture_labels(),
+        train_size=16,
+        valid_size=8,
+        test_size=8,
+        seed=0,
+        cache_dir=ROOT / "tmp" / "tests" / "molhiv_cache",
+    )
+    for key in ("train", "valid", "test"):
+        stats = label_stats_for_indices(_fixture_labels(), selected[key])
+        assert stats["num_positive"] > 0
+        assert stats["num_negative"] > 0
+        assert stats["rocauc_defined"]
+    assert meta["smoke_subset_class_aware"]
+
+
+def test_selected_smoke_indices_remain_inside_original_official_split():
+    split = _fixture_split()
+    selected, _, _ = build_class_aware_smoke_split(
+        split,
+        _fixture_labels(),
+        train_size=16,
+        valid_size=8,
+        test_size=8,
+        seed=0,
+        cache_dir=ROOT / "tmp" / "tests" / "molhiv_cache",
+    )
+    for key in ("train", "valid", "test"):
+        assert set(selected[key].tolist()).issubset(set(split[key].tolist()))
+
+
+def test_smoke_subset_is_deterministic_for_fixed_seed():
+    kwargs = dict(train_size=16, valid_size=8, test_size=8, seed=7, cache_dir=ROOT / "tmp" / "tests" / "molhiv_cache")
+    a, _, _ = build_class_aware_smoke_split(_fixture_split(), _fixture_labels(), **kwargs)
+    b, _, _ = build_class_aware_smoke_split(_fixture_split(), _fixture_labels(), **kwargs)
+    assert all(torch.equal(a[key], b[key]) for key in ("train", "valid", "test"))
+
+
+def test_different_smoke_seeds_may_change_indices_but_preserve_class_constraints():
+    a, _, _ = build_class_aware_smoke_split(
+        _fixture_split(), _fixture_labels(), train_size=16, valid_size=8, test_size=8, seed=0, cache_dir=ROOT / "tmp" / "tests" / "molhiv_cache"
+    )
+    b, _, _ = build_class_aware_smoke_split(
+        _fixture_split(), _fixture_labels(), train_size=16, valid_size=8, test_size=8, seed=1, cache_dir=ROOT / "tmp" / "tests" / "molhiv_cache"
+    )
+    assert any(not torch.equal(a[key], b[key]) for key in ("train", "valid", "test"))
+    for selected in (a, b):
+        for key in ("train", "valid", "test"):
+            assert label_stats_for_indices(_fixture_labels(), selected[key])["rocauc_defined"]
+
+
+def test_full_official_split_indices_remain_unchanged():
+    split = _fixture_split()
+    unchanged = split_indices(split, limit_graphs=None)
+    assert all(torch.equal(split[key], unchanged[key]) for key in split)
+
+
+def test_evaluator_precondition_detects_no_positive_labels():
+    stats = rocauc_precondition(torch.tensor([[0.0], [0.0], [float("nan")]]))
+    assert not stats["rocauc_defined"]
+    assert stats["num_positive"] == 0
+
+
+def test_evaluator_precondition_detects_no_negative_labels():
+    stats = rocauc_precondition(torch.tensor([[1.0], [1.0]]))
+    assert not stats["rocauc_defined"]
+    assert stats["num_negative"] == 0
+
+
+def test_evaluator_precondition_handles_nan_masking():
+    stats = rocauc_precondition(torch.tensor([[1.0], [float("nan")], [0.0]]))
+    assert stats["rocauc_defined"]
+    assert stats["num_missing"] == 1
+
+
+def test_full_protocol_raises_on_undefined_rocauc():
+    try:
+        ensure_rocauc_defined(torch.tensor([[1.0], [1.0]]), split_name="valid", protocol="official_ogb_split")
+    except ValueError as exc:
+        assert "valid" in str(exc)
+    else:
+        raise AssertionError("Expected undefined full ROC-AUC to raise")
+
+
+def test_smoke_protocol_never_fabricates_rocauc_half():
+    stats = ensure_rocauc_defined(torch.tensor([[1.0], [1.0]]), split_name="test", protocol="smoke")
+    assert not stats["rocauc_defined"]
+    assert stats.get("value") != 0.5
+
+
+def test_test_evaluator_is_called_exactly_once_after_training():
+    source = inspect.getsource(molhiv.run_training)
+    assert '"test_evaluations": test_evaluations' in source
+    assert "test_evaluations += 1" in source
+
+
+def test_test_evaluator_is_not_called_during_epoch_selection():
+    source = inspect.getsource(molhiv.run_training)
+    loop_body = source.split("for epoch in range", 1)[1].split("if best_state is not None", 1)[0]
+    assert 'split_name="test"' not in loop_body
+
+
+def test_validation_metric_selects_best_checkpoint():
+    source = inspect.getsource(molhiv.run_training)
+    assert "if not math.isnan(valid) and valid > best_valid" in source
+    assert "best_state =" in source
+
+
+def test_best_checkpoint_is_restored_before_final_test_evaluation():
+    source = inspect.getsource(molhiv.run_training)
+    assert source.index("model.load_state_dict(best_state)") < source.index('split_name="test"')
+
+
+def test_result_rows_record_smoke_subset_label_counts():
+    for field in (
+        "smoke_train_positive",
+        "smoke_train_negative",
+        "smoke_valid_positive",
+        "smoke_valid_negative",
+        "smoke_test_positive",
+        "smoke_test_negative",
+    ):
+        assert field in molhiv.RUN_FIELDS
+
+
+def test_gpu_script_uses_explicit_class_aware_smoke_options():
+    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
+    assert "--smoke_train_size" in text
+    assert "--smoke_valid_size" in text
+    assert "--smoke_test_size" in text
+    smoke_sections = text.split("smoke-base)", 1)[1].split("pilot-seeds012)", 1)[0]
+    assert "--limit_graphs 128" not in smoke_sections
 
 
 def test_data_pilot_writes_all_expected_stats():

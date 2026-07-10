@@ -42,6 +42,23 @@ before structural preprocessing. CCFeat only adds node features. PathMask adds
 separate hop channels and does not mutate molecular bonds. Chordless-cycle
 pruning is witness-level preprocessing and does not delete chemical bonds.
 
+## Smoke Subsets and Evaluation Protocol
+
+Limited smoke runs use deterministic class-aware subsets of the official OGB
+train, validation, and test splits. They do not move graphs between splits and
+are marked `protocol=smoke`, `smoke_only=True`, and
+`exclude_from_final_summary=True`. The default smoke subset seed is 0 with
+64/32/32 train/valid/test graphs, selected to include both positive and negative
+labels in every reduced split when available.
+
+ROC-AUC is checked before evaluator calls. Full, integration, pilot, and final
+runs raise an error if a split is single-class; smoke runs may report
+`run_status=smoke_metric_undefined` with a NaN metric but never fabricate a 0.5
+ROC-AUC.
+
+The training loop selects checkpoints using validation ROC-AUC only. Test
+ROC-AUC is evaluated exactly once after restoring the validation-best state.
+
 ## Unified CEM Reuse
 
 The unified Phase D runner reuses:

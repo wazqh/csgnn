@@ -18,12 +18,49 @@ PY
 
 mkdir -p results/molhiv/smoke results/molhiv/integration results/molhiv/pilot_runs results/molhiv/legacy logs/molhiv cache/molhiv datasets/ogb
 
+run_smoke_split_diagnostic() {
+  local variant="$1"
+  python codes/experiments/run_molhiv.py \
+    --track unified_cem \
+    --variant "${variant}" \
+    --backbone GINE \
+    --diagnose_splits \
+    --smoke \
+    --smoke_subset_seed 0 \
+    --smoke_train_size 64 \
+    --smoke_valid_size 32 \
+    --smoke_test_size 32 \
+    --path_radius 3 \
+    --cycle_radius 6 \
+    --seeds 0 \
+    --device cuda \
+    --data_root /data3/qhu/CSGNN/datasets/ogb \
+    --save_dir /data3/qhu/CSGNN/results/molhiv/smoke \
+    --log_dir /data3/qhu/CSGNN/logs/molhiv/smoke \
+    --cache_dir /data3/qhu/CSGNN/cache/molhiv
+  python - <<'PY'
+import csv
+from pathlib import Path
+path = Path("/data3/qhu/CSGNN/results/molhiv/smoke/molhiv_smoke_split_diagnostic.csv")
+rows = list(csv.DictReader(path.open()))
+rows = [row for row in rows if row["mode"] == "class_aware_smoke_subset"][-3:]
+if len(rows) != 3:
+    raise SystemExit("Missing class-aware smoke diagnostic rows")
+for row in rows:
+    print(f"{row['split']}_size={row['num_graphs']} positives={row['num_positive']} negatives={row['num_negative']} rocauc_defined={row['rocauc_defined']}")
+    if row["rocauc_defined"] != "True":
+        raise SystemExit(f"Refusing to train smoke run: {row['split']} is single-class")
+PY
+}
+
 case "${1:-}" in
   smoke-base)
-    python codes/experiments/run_molhiv.py --track unified_cem --variant base --backbone GINE --seeds 0 --epochs 1 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --limit_graphs 128 --smoke --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/smoke --log_dir /data3/qhu/CSGNN/logs/molhiv/smoke --cache_dir /data3/qhu/CSGNN/cache/molhiv
+    run_smoke_split_diagnostic base
+    python codes/experiments/run_molhiv.py --track unified_cem --variant base --backbone GINE --seeds 0 --epochs 1 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --smoke --smoke_subset_seed 0 --smoke_train_size 64 --smoke_valid_size 32 --smoke_test_size 32 --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/smoke --log_dir /data3/qhu/CSGNN/logs/molhiv/smoke --cache_dir /data3/qhu/CSGNN/cache/molhiv
     ;;
   smoke-full-cem)
-    python codes/experiments/run_molhiv.py --track unified_cem --variant full_cem_bfs_cc --backbone GINE --seeds 0 --epochs 1 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --limit_graphs 128 --smoke --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/smoke --log_dir /data3/qhu/CSGNN/logs/molhiv/smoke --cache_dir /data3/qhu/CSGNN/cache/molhiv
+    run_smoke_split_diagnostic full_cem_bfs_cc
+    python codes/experiments/run_molhiv.py --track unified_cem --variant full_cem_bfs_cc --backbone GINE --seeds 0 --epochs 1 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --smoke --smoke_subset_seed 0 --smoke_train_size 64 --smoke_valid_size 32 --smoke_test_size 32 --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/smoke --log_dir /data3/qhu/CSGNN/logs/molhiv/smoke --cache_dir /data3/qhu/CSGNN/cache/molhiv
     ;;
   pilot-seeds012)
     for variant in base parameter_matched_base ccfeat_binary_count pathmask_bfs full_cem_bfs_cc; do

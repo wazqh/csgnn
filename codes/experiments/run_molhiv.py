@@ -37,6 +37,7 @@ from csgnn.experiment_timing import peak_gpu_mem_mb
 RUN_FIELDS = [
     "track", "dataset", "protocol", "backbone", "variant", "seed", "split_source",
     "train_size", "valid_size", "test_size", "metric", "valid_value", "test_value", "best_epoch",
+    "metric_status", "selection_metric", "test_evaluations", "checkpoint_selection_split",
     "num_params", "epochs", "batch_size", "lr", "weight_decay", "hidden_dim", "num_layers", "dropout",
     "path_radius_K", "cycle_radius_R", "pathmask_backend", "path_enum_backend", "cycle_enum_backend",
     "num_chordless_cycles", "num_cp_support_edges", "num_cc_support_edges",
@@ -44,7 +45,12 @@ RUN_FIELDS = [
     "train_time_sec", "eval_time_sec", "inference_time_sec", "total_time_sec",
     "peak_gpu_mem_mb", "peak_cpu_mem_mb", "cache_hit", "cache_miss",
     "device", "git_commit", "config_hash", "run_status", "error",
-    "smoke_only", "integration_smoke", "limit_graphs", "legacy_fidelity",
+    "smoke_only", "integration_smoke", "exclude_from_final_summary", "limit_graphs", "legacy_fidelity",
+    "smoke_subset_seed", "smoke_subset_class_aware",
+    "smoke_train_size", "smoke_valid_size", "smoke_test_size",
+    "smoke_train_positive", "smoke_train_negative",
+    "smoke_valid_positive", "smoke_valid_negative",
+    "smoke_test_positive", "smoke_test_negative",
 ]
 
 SUMMARY_FIELDS = [
@@ -133,12 +139,202 @@ def split_indices(split: dict, limit_graphs: int | None = None) -> dict[str, tor
     return out
 
 
+def label_stats_for_indices(y: torch.Tensor, indices: torch.Tensor | list[int]) -> dict[str, Any]:
+    if not isinstance(indices, torch.Tensor):
+        indices = torch.tensor(list(indices), dtype=torch.long)
+    if indices.numel() == 0:
+        labels = torch.empty((0,), dtype=torch.float)
+    else:
+        labels = y[indices].float().view(-1)
+    missing = torch.isnan(labels)
+    valid = labels[~missing]
+    positives = int((valid == 1).sum().item())
+    negatives = int((valid == 0).sum().item())
+    return {
+        "num_graphs": int(indices.numel()),
+        "num_positive": positives,
+        "num_negative": negatives,
+        "num_missing": int(missing.sum().item()),
+        "rocauc_defined": bool(positives > 0 and negatives > 0),
+    }
+
+
+def _deterministic_sample(values: list[int], count: int, seed: int, salt: str) -> list[int]:
+    if count <= 0:
+        return []
+    rng_seed = int(hashlib.sha256(f"{seed}:{salt}".encode("utf-8")).hexdigest()[:16], 16)
+    rng = np.random.default_rng(rng_seed)
+    values = list(values)
+    if not values:
+        return []
+    order = rng.permutation(len(values)).tolist()
+    return [values[i] for i in order[: min(count, len(values))]]
+
+
+def _class_aware_indices_for_split(
+    split_name: str,
+    official_indices: torch.Tensor,
+    y: torch.Tensor,
+    requested_size: int,
+    seed: int,
+) -> torch.Tensor:
+    requested_size = int(requested_size)
+    official = [int(idx) for idx in official_indices.tolist()]
+    if requested_size <= 0 or not official:
+        return torch.empty((0,), dtype=torch.long)
+    labels = y[official_indices].float().view(-1)
+    valid_mask = ~torch.isnan(labels)
+    pos = [idx for idx, label, valid in zip(official, labels.tolist(), valid_mask.tolist()) if valid and label == 1.0]
+    neg = [idx for idx, label, valid in zip(official, labels.tolist(), valid_mask.tolist()) if valid and label == 0.0]
+    preferred = {"train": (4, 4), "valid": (2, 2), "test": (2, 2)}.get(split_name, (1, 1))
+    if pos and neg and requested_size >= 2:
+        min_pos = min(preferred[0], len(pos), max(1, requested_size - 1))
+        min_neg = min(preferred[1], len(neg), max(1, requested_size - min_pos))
+        while min_pos + min_neg > requested_size:
+            if min_pos >= min_neg and min_pos > 1:
+                min_pos -= 1
+            elif min_neg > 1:
+                min_neg -= 1
+            else:
+                break
+    else:
+        min_pos = 0
+        min_neg = 0
+    selected = []
+    selected.extend(_deterministic_sample(pos, min_pos, seed, f"{split_name}:pos"))
+    selected.extend(_deterministic_sample(neg, min_neg, seed, f"{split_name}:neg"))
+    selected_set = set(selected)
+    remaining = [idx for idx in official if idx not in selected_set]
+    selected.extend(_deterministic_sample(remaining, requested_size - len(selected), seed, f"{split_name}:fill"))
+    return torch.tensor(selected[:requested_size], dtype=torch.long)
+
+
+def build_class_aware_smoke_split(
+    split: dict,
+    y: torch.Tensor,
+    *,
+    train_size: int,
+    valid_size: int,
+    test_size: int,
+    seed: int,
+    cache_dir: str | Path,
+) -> tuple[dict[str, torch.Tensor], dict[str, Any], Path]:
+    sizes = {"train": int(train_size), "valid": int(valid_size), "test": int(test_size)}
+    selected = {
+        key: _class_aware_indices_for_split(key, split[key], y, sizes[key], seed)
+        for key in ("train", "valid", "test")
+    }
+    for key in ("train", "valid", "test"):
+        official_set = set(int(idx) for idx in split[key].tolist())
+        selected_set = set(int(idx) for idx in selected[key].tolist())
+        if not selected_set.issubset(official_set):
+            raise RuntimeError(f"Smoke subset for {key} left the official OGB split")
+    stats = {key: label_stats_for_indices(y, selected[key]) for key in ("train", "valid", "test")}
+    meta: dict[str, Any] = {
+        "smoke_subset_seed": int(seed),
+        "smoke_subset_class_aware": True,
+        "smoke_train_size": int(selected["train"].numel()),
+        "smoke_valid_size": int(selected["valid"].numel()),
+        "smoke_test_size": int(selected["test"].numel()),
+        "smoke_train_positive": stats["train"]["num_positive"],
+        "smoke_train_negative": stats["train"]["num_negative"],
+        "smoke_valid_positive": stats["valid"]["num_positive"],
+        "smoke_valid_negative": stats["valid"]["num_negative"],
+        "smoke_test_positive": stats["test"]["num_positive"],
+        "smoke_test_negative": stats["test"]["num_negative"],
+    }
+    cache_root = Path(cache_dir) / "splits"
+    cache_root.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_root / (
+        f"molhiv_smoke_seed{seed}_train{train_size}_valid{valid_size}_test{test_size}.json"
+    )
+    payload = {
+        "dataset": "ogbg-molhiv",
+        "source": "class_aware_subset_of_official_ogb_splits",
+        "seed": int(seed),
+        "sizes": sizes,
+        "indices": {key: [int(idx) for idx in value.tolist()] for key, value in selected.items()},
+        "stats": stats,
+    }
+    cache_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return selected, meta, cache_path
+
+
+def split_label_diagnostic_rows(split: dict, y: torch.Tensor, *, mode: str) -> list[dict]:
+    rows = []
+    for key in ("train", "valid", "test"):
+        stats = label_stats_for_indices(y, split[key])
+        rows.append({
+            "mode": mode,
+            "split": key,
+            "num_graphs": stats["num_graphs"],
+            "num_positive": stats["num_positive"],
+            "num_negative": stats["num_negative"],
+            "num_missing": stats["num_missing"],
+            "rocauc_defined": stats["rocauc_defined"],
+        })
+    return rows
+
+
+def write_split_diagnostics(args: argparse.Namespace) -> Path:
+    dataset, split, _ = load_dataset(args.data_root)
+    y = dataset.data.y
+    if args.diagnose_naive_limit:
+        selected = split_indices(split, args.limit_graphs)
+        mode = f"naive_first_n_limit_{args.limit_graphs}"
+    elif args.smoke:
+        selected, _, _ = build_class_aware_smoke_split(
+            split,
+            y,
+            train_size=args.smoke_train_size,
+            valid_size=args.smoke_valid_size,
+            test_size=args.smoke_test_size,
+            seed=args.smoke_subset_seed,
+            cache_dir=args.cache_dir,
+        )
+        mode = "class_aware_smoke_subset"
+    else:
+        selected = split_indices(split, args.limit_graphs)
+        mode = "official_ogb_split" if args.limit_graphs is None else f"naive_first_n_limit_{args.limit_graphs}"
+    rows = split_label_diagnostic_rows(selected, y, mode=mode)
+    path = Path(args.save_dir) / "molhiv_smoke_split_diagnostic.csv"
+    existing = read_csv(path)
+    write_csv(path, ["mode", "split", "num_graphs", "num_positive", "num_negative", "num_missing", "rocauc_defined"], existing + rows)
+    return path
+
+
 def mask_nan_labels(y_true: torch.Tensor, y_pred: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     mask = ~torch.isnan(y_true)
     return y_true[mask], y_pred[mask]
 
 
+def rocauc_precondition(y_true: torch.Tensor) -> dict[str, Any]:
+    flat = y_true.float().view(-1)
+    missing = torch.isnan(flat)
+    valid = flat[~missing]
+    positives = int((valid == 1).sum().item())
+    negatives = int((valid == 0).sum().item())
+    return {
+        "num_positive": positives,
+        "num_negative": negatives,
+        "num_missing": int(missing.sum().item()),
+        "rocauc_defined": bool(positives > 0 and negatives > 0),
+    }
+
+
+def ensure_rocauc_defined(y_true: torch.Tensor, *, split_name: str, protocol: str) -> dict[str, Any]:
+    stats = rocauc_precondition(y_true)
+    if not stats["rocauc_defined"] and protocol != "smoke":
+        raise ValueError(
+            "ROC-AUC is undefined for "
+            f"{split_name}: positives={stats['num_positive']} "
+            f"negatives={stats['num_negative']} missing={stats['num_missing']}"
+        )
+    return stats
+
+
 def evaluator_rocauc(evaluator: Any, y_true: torch.Tensor, y_pred: torch.Tensor) -> float:
+    ensure_rocauc_defined(y_true, split_name="unknown", protocol="full")
     return float(evaluator.eval({"y_true": y_true.detach().cpu(), "y_pred": y_pred.detach().cpu()})["rocauc"])
 
 
@@ -343,7 +539,15 @@ def train_one_epoch(model: nn.Module, loader: DataLoader, optimizer, device: tor
 
 
 @torch.no_grad()
-def evaluate(model: nn.Module, loader: DataLoader, evaluator: Any, device: torch.device) -> float:
+def evaluate(
+    model: nn.Module,
+    loader: DataLoader,
+    evaluator: Any,
+    device: torch.device,
+    *,
+    split_name: str,
+    protocol: str,
+) -> dict[str, Any]:
     model.eval()
     ys, preds = [], []
     for batch in loader:
@@ -351,12 +555,56 @@ def evaluate(model: nn.Module, loader: DataLoader, evaluator: Any, device: torch
         pred = model(batch).view_as(batch.y.float())
         ys.append(batch.y.float().detach().cpu())
         preds.append(pred.detach().cpu())
-    return evaluator_rocauc(evaluator, torch.cat(ys, dim=0), torch.cat(preds, dim=0))
+    if not ys:
+        y_true = torch.empty((0, 1), dtype=torch.float)
+        y_pred = torch.empty((0, 1), dtype=torch.float)
+    else:
+        y_true = torch.cat(ys, dim=0)
+        y_pred = torch.cat(preds, dim=0)
+    stats = ensure_rocauc_defined(y_true, split_name=split_name, protocol=protocol)
+    if not stats["rocauc_defined"]:
+        return {
+            "value": float("nan"),
+            "metric_status": "undefined_single_class_smoke",
+            **stats,
+        }
+    value = float(evaluator.eval({"y_true": y_true.detach().cpu(), "y_pred": y_pred.detach().cpu()})["rocauc"])
+    return {
+        "value": value,
+        "metric_status": "ok",
+        **stats,
+    }
 
 
 def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
     dataset, split, evaluator = load_dataset(args.data_root)
-    split = split_indices(split, args.limit_graphs)
+    split_meta = {
+        "smoke_subset_seed": "",
+        "smoke_subset_class_aware": False,
+        "smoke_train_size": "",
+        "smoke_valid_size": "",
+        "smoke_test_size": "",
+        "smoke_train_positive": "",
+        "smoke_train_negative": "",
+        "smoke_valid_positive": "",
+        "smoke_valid_negative": "",
+        "smoke_test_positive": "",
+        "smoke_test_negative": "",
+    }
+    if args.smoke:
+        split, split_meta, _ = build_class_aware_smoke_split(
+            split,
+            dataset.data.y,
+            train_size=args.smoke_train_size,
+            valid_size=args.smoke_valid_size,
+            test_size=args.smoke_test_size,
+            seed=args.smoke_subset_seed,
+            cache_dir=args.cache_dir,
+        )
+        protocol = "smoke"
+    else:
+        split = split_indices(split, args.limit_graphs)
+        protocol = "integration_smoke" if args.integration_smoke else "official_ogb_split"
     all_indices = sorted(set(int(i) for key in split for i in split[key].tolist()))
     prepared, prep_meta = prepare_dataset(
         dataset,
@@ -396,22 +644,38 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
         best_valid = -math.inf
         best_state = None
         best_epoch = 0
+        metric_status = "ok"
+        test_evaluations = 0
         for epoch in range(1, args.epochs + 1):
             t0 = time.perf_counter()
             train_one_epoch(model, train_loader, optimizer, device)
             train_time += time.perf_counter() - t0
             e0 = time.perf_counter()
-            valid = evaluate(model, valid_loader, evaluator, device) if len(valid_loader.dataset) else float("nan")
+            valid_eval = evaluate(model, valid_loader, evaluator, device, split_name="valid", protocol=protocol)
             eval_time += time.perf_counter() - e0
-            if valid > best_valid:
+            valid = float(valid_eval["value"])
+            if valid_eval["metric_status"] != "ok":
+                metric_status = valid_eval["metric_status"]
+            if not math.isnan(valid) and valid > best_valid:
                 best_valid = valid
                 best_epoch = epoch
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         if best_state is not None:
             model.load_state_dict(best_state)
+        e0 = time.perf_counter()
+        final_valid_eval = evaluate(model, valid_loader, evaluator, device, split_name="valid", protocol=protocol)
+        eval_time += time.perf_counter() - e0
+        final_valid = float(final_valid_eval["value"])
+        if final_valid_eval["metric_status"] != "ok":
+            metric_status = final_valid_eval["metric_status"]
         i0 = time.perf_counter()
-        test = evaluate(model, test_loader, evaluator, device) if len(test_loader.dataset) else float("nan")
+        test_eval = evaluate(model, test_loader, evaluator, device, split_name="test", protocol=protocol)
+        test_evaluations += 1
+        test = float(test_eval["value"])
+        if test_eval["metric_status"] != "ok":
+            metric_status = test_eval["metric_status"]
         inference_time = time.perf_counter() - i0
+        run_status = "smoke_metric_undefined" if metric_status != "ok" and args.smoke else "ok"
         meta = variant_metadata(args.variant)
         pathmask_backend = meta["pathmask_backend"] if meta["use_pathmask"] else "none"
         path_enum_backend = PATH_ENUM_BACKEND_CP if meta["use_pathmask"] else "none"
@@ -419,7 +683,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
         rows.append({
             "track": args.track,
             "dataset": "ogbg-molhiv",
-            "protocol": "official_ogb_split",
+            "protocol": protocol,
             "backbone": args.backbone,
             "variant": args.variant,
             "seed": seed,
@@ -428,9 +692,13 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
             "valid_size": len(split_data["valid"]),
             "test_size": len(split_data["test"]),
             "metric": "rocauc",
-            "valid_value": best_valid,
+            "valid_value": final_valid,
             "test_value": test,
             "best_epoch": best_epoch,
+            "metric_status": metric_status,
+            "selection_metric": "valid_rocauc",
+            "test_evaluations": test_evaluations,
+            "checkpoint_selection_split": "valid",
             "num_params": count_parameters(model),
             "epochs": args.epochs,
             "batch_size": args.batch_size,
@@ -462,18 +730,25 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
             "device": str(device),
             "git_commit": commit,
             "config_hash": cfg_hash,
-            "run_status": "ok",
+            "run_status": run_status,
             "error": "",
             "smoke_only": bool(args.smoke),
             "integration_smoke": bool(args.integration_smoke),
+            "exclude_from_final_summary": bool(args.smoke),
             "limit_graphs": args.limit_graphs or "",
             "legacy_fidelity": "partial" if args.track == "legacy_reproduction" else "",
+            **split_meta,
         })
     return rows, summarize_rows(rows)
 
 
 def summarize_rows(rows: list[dict]) -> list[dict]:
-    usable = [row for row in rows if str(row.get("smoke_only", "False")) != "True" and row.get("run_status") == "ok"]
+    usable = [
+        row for row in rows
+        if str(row.get("smoke_only", "False")) != "True"
+        and str(row.get("exclude_from_final_summary", "False")) != "True"
+        and row.get("run_status") == "ok"
+    ]
     if not usable:
         return []
     grouped: dict[tuple, list[dict]] = {}
@@ -641,7 +916,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dropout", type=float, default=0.0)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--pilot_data_only", action="store_true")
+    parser.add_argument("--diagnose_splits", action="store_true")
+    parser.add_argument("--diagnose_naive_limit", action="store_true")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--smoke_subset_seed", type=int, default=0)
+    parser.add_argument("--smoke_train_size", type=int, default=64)
+    parser.add_argument("--smoke_valid_size", type=int, default=32)
+    parser.add_argument("--smoke_test_size", type=int, default=32)
     parser.add_argument("--integration_smoke", action="store_true")
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--resume", action="store_true")
@@ -671,6 +952,10 @@ def main() -> int:
     try:
         if args.dry_run:
             print(json.dumps({"status": "dry_run", "args": vars(args)}, sort_keys=True))
+            return 0
+        if args.diagnose_splits:
+            path = write_split_diagnostics(args)
+            print(f"split_diagnostic={path}")
             return 0
         if args.pilot_data_only:
             write_data_pilot(args)
