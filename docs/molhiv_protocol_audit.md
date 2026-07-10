@@ -59,6 +59,14 @@ ROC-AUC.
 The training loop selects checkpoints using validation ROC-AUC only. Test
 ROC-AUC is evaluated exactly once after restoring the validation-best state.
 
+## Molecular Environment Preflight
+
+Every non-dry-run MolHIV command now runs a strict molecular environment
+preflight before loading OGB data. The preflight imports RDKit, OGB, PyTorch,
+PyG, pandas, scipy, and scikit-learn; parses benzene and aspirin with RDKit;
+and rejects ABI warning text such as `_ARRAY_API not found`. Result rows record
+NumPy, RDKit, OGB, PyTorch, and PyG versions plus preflight status.
+
 ## Unified CEM Reuse
 
 The unified Phase D runner reuses:

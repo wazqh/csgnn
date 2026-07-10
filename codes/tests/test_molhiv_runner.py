@@ -329,6 +329,54 @@ def test_result_rows_record_smoke_subset_label_counts():
         assert field in molhiv.RUN_FIELDS
 
 
+def test_run_rows_contain_environment_metadata():
+    for field in (
+        "numpy_version",
+        "rdkit_version",
+        "ogb_version",
+        "torch_version",
+        "pyg_version",
+        "environment_abi_status",
+        "environment_preflight_passed",
+    ):
+        assert field in molhiv.RUN_FIELDS
+
+
+def test_molhiv_runner_aborts_before_training_on_failed_preflight():
+    original = molhiv.build_molecular_environment_report
+    try:
+        molhiv.build_molecular_environment_report = lambda: {
+            "versions": {},
+            "environment_abi_status": "incompatible",
+            "environment_preflight_passed": False,
+            "forbidden_abi_strings_detected": ["_ARRAY_API not found"],
+        }
+        try:
+            molhiv.molecular_environment_metadata(strict=True)
+        except RuntimeError as exc:
+            assert "_ARRAY_API" in str(exc)
+        else:
+            raise AssertionError("Expected failed preflight to abort")
+    finally:
+        molhiv.build_molecular_environment_report = original
+
+
+def test_invalid_environment_rows_cannot_enter_summaries():
+    rows = [{
+        "track": "unified_cem",
+        "dataset": "ogbg-molhiv",
+        "backbone": "GINE",
+        "variant": "base",
+        "seed": 0,
+        "valid_value": 0.5,
+        "test_value": 0.5,
+        "smoke_only": False,
+        "exclude_from_final_summary": False,
+        "run_status": "invalid_environment",
+    }]
+    assert summarize_rows(rows) == []
+
+
 def test_gpu_script_uses_explicit_class_aware_smoke_options():
     text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
     assert "--smoke_train_size" in text
@@ -336,6 +384,12 @@ def test_gpu_script_uses_explicit_class_aware_smoke_options():
     assert "--smoke_test_size" in text
     smoke_sections = text.split("smoke-base)", 1)[1].split("pilot-seeds012)", 1)[0]
     assert "--limit_graphs 128" not in smoke_sections
+
+
+def test_gpu_script_invokes_strict_molecular_preflight():
+    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
+    assert "check_molecular_environment.py" in text
+    assert "--strict" in text
 
 
 def test_data_pilot_writes_all_expected_stats():

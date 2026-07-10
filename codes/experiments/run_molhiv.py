@@ -32,6 +32,7 @@ from csgnn.cem_preprocessing import bfs_hop_edge_index
 from csgnn.cem_variants import CYCLE_ENUM_BACKEND, PATH_ENUM_BACKEND_CP, PATHMASK_BACKEND_BFS, require_variant, variant_metadata
 from csgnn.experiment_harness import select_device, set_seed
 from csgnn.experiment_timing import peak_gpu_mem_mb
+from scripts.check_molecular_environment import build_report as build_molecular_environment_report
 
 
 RUN_FIELDS = [
@@ -45,6 +46,8 @@ RUN_FIELDS = [
     "train_time_sec", "eval_time_sec", "inference_time_sec", "total_time_sec",
     "peak_gpu_mem_mb", "peak_cpu_mem_mb", "cache_hit", "cache_miss",
     "device", "git_commit", "config_hash", "run_status", "error",
+    "numpy_version", "rdkit_version", "ogb_version", "torch_version", "pyg_version",
+    "environment_abi_status", "environment_preflight_passed",
     "smoke_only", "integration_smoke", "exclude_from_final_summary", "limit_graphs", "legacy_fidelity",
     "smoke_subset_seed", "smoke_subset_class_aware",
     "smoke_train_size", "smoke_valid_size", "smoke_test_size",
@@ -82,6 +85,27 @@ def write_csv(path: Path, fieldnames: list[str], rows: Iterable[dict]) -> None:
         writer.writeheader()
         writer.writerows(rows)
     tmp.replace(path)
+
+
+def molecular_environment_metadata(strict: bool = True) -> dict[str, Any]:
+    report = build_molecular_environment_report()
+    versions = report.get("versions", {})
+    meta = {
+        "numpy_version": versions.get("numpy", ""),
+        "rdkit_version": versions.get("rdkit_version", ""),
+        "ogb_version": versions.get("ogb", ""),
+        "torch_version": versions.get("torch", ""),
+        "pyg_version": versions.get("torch-geometric", ""),
+        "environment_abi_status": report.get("environment_abi_status", "unknown"),
+        "environment_preflight_passed": bool(report.get("environment_preflight_passed", False)),
+    }
+    if strict and not meta["environment_preflight_passed"]:
+        forbidden = ",".join(report.get("forbidden_abi_strings_detected", []))
+        raise RuntimeError(
+            "Molecular environment preflight failed before MolHIV data loading: "
+            f"environment_abi_status={meta['environment_abi_status']} forbidden={forbidden}"
+        )
+    return meta
 
 
 def merge_csv_by_key(path: Path, fieldnames: list[str], rows: list[dict], key_fields: tuple[str, ...]) -> None:
@@ -577,6 +601,7 @@ def evaluate(
 
 
 def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
+    env_meta = getattr(args, "environment_meta", molecular_environment_metadata(strict=True))
     dataset, split, evaluator = load_dataset(args.data_root)
     split_meta = {
         "smoke_subset_seed": "",
@@ -732,6 +757,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
             "config_hash": cfg_hash,
             "run_status": run_status,
             "error": "",
+            **env_meta,
             "smoke_only": bool(args.smoke),
             "integration_smoke": bool(args.integration_smoke),
             "exclude_from_final_summary": bool(args.smoke),
@@ -953,6 +979,7 @@ def main() -> int:
         if args.dry_run:
             print(json.dumps({"status": "dry_run", "args": vars(args)}, sort_keys=True))
             return 0
+        args.environment_meta = molecular_environment_metadata(strict=True)
         if args.diagnose_splits:
             path = write_split_diagnostics(args)
             print(f"split_diagnostic={path}")

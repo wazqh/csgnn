@@ -18,6 +18,10 @@ PY
 
 mkdir -p results/molhiv/smoke results/molhiv/integration results/molhiv/pilot_runs results/molhiv/legacy logs/molhiv cache/molhiv datasets/ogb
 
+python codes/scripts/check_molecular_environment.py \
+  --strict \
+  --output /data3/qhu/CSGNN/logs/molhiv/environment/molecular_preflight_gpu_latest.json
+
 run_smoke_split_diagnostic() {
   local variant="$1"
   python codes/experiments/run_molhiv.py \
