@@ -1,0 +1,20 @@
+{
+  "data_status": "official_ogb_loaded",
+  "dataset": "ogbg-molhiv",
+  "dataset_root": "/data3/qhu/CSGNN/datasets/ogb",
+  "num_graphs": 41127,
+  "num_tasks": 1,
+  "official_evaluator_name": "ogbg-molhiv",
+  "ogb_version": "1.3.6",
+  "processed_file_paths": [
+    "/data3/qhu/CSGNN/datasets/ogb/ogbg_molhiv/processed/pre_transform.pt",
+    "/data3/qhu/CSGNN/datasets/ogb/ogbg_molhiv/processed/pre_filter.pt",
+    "/data3/qhu/CSGNN/datasets/ogb/ogbg_molhiv/processed/geometric_data_processed.pt"
+  ],
+  "split_sizes": {
+    "test": 4113,
+    "train": 32901,
+    "valid": 4113
+  },
+  "timestamp": "2026-07-10T23:07:44"
+}
