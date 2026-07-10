@@ -44,12 +44,16 @@ RUN_FIELDS = [
     "num_chordless_cycles", "num_cp_support_edges", "num_cc_support_edges",
     "path_compile_time_sec", "cycle_enum_time_sec", "feature_build_time_sec", "preprocess_time_sec",
     "train_time_sec", "eval_time_sec", "inference_time_sec", "total_time_sec", "total_wall_time_sec",
+    "cache_state", "cold_preprocess_time_sec", "warm_artifact_load_time_sec",
     "peak_gpu_mem_mb", "peak_cpu_mem_mb", "cache_hit", "cache_miss",
     "edge_index_preserved", "edge_attr_preserved",
     "device", "git_commit", "config_hash", "run_status", "error",
     "numpy_version", "rdkit_distribution", "rdkit_version", "ogb_version", "torch_version", "pyg_version",
     "environment_abi_status", "environment_preflight_passed",
     "smoke_only", "integration_smoke", "exclude_from_final_summary", "limit_graphs", "legacy_fidelity",
+    "pilot_only", "configuration_selection_source", "test_used_for_configuration_selection",
+    "target_num_params", "actual_num_params", "absolute_param_difference",
+    "parameter_difference_pct", "parameter_match_status",
     "smoke_subset_seed", "smoke_subset_class_aware",
     "smoke_train_size", "smoke_valid_size", "smoke_test_size",
     "smoke_train_positive", "smoke_train_negative",
@@ -59,10 +63,30 @@ RUN_FIELDS = [
 
 SUMMARY_FIELDS = [
     "track", "dataset", "backbone", "variant", "num_runs", "valid_mean", "valid_std",
-    "test_mean", "test_std", "test_stderr", "test_ci95_low", "test_ci95_high",
+    "test_mean", "test_std", "test_stderr", "ci_method", "test_ci95_low", "test_ci95_high",
+    "small_sample_warning",
     "mean_delta_vs_base", "delta_ci95_low", "delta_ci95_high", "seeds",
     "path_radius_K", "cycle_radius_R", "run_status",
 ]
+
+EPOCH_FIELDS = [
+    "track", "dataset", "protocol", "backbone", "variant", "seed", "epoch",
+    "train_loss", "valid_rocauc", "is_best_epoch", "validation_improved",
+    "run_status", "config_hash",
+]
+
+STUDENT_T_975 = {
+    1: 12.7062047364,
+    2: 4.3026527299,
+    3: 3.1824463053,
+    4: 2.7764451052,
+    5: 2.5705818356,
+    6: 2.4469118511,
+    7: 2.3646242510,
+    8: 2.3060041350,
+    9: 2.2621571627,
+    10: 2.2281388519,
+}
 
 
 def git_commit() -> str:
@@ -364,6 +388,34 @@ def evaluator_rocauc(evaluator: Any, y_true: torch.Tensor, y_pred: torch.Tensor)
     return float(evaluator.eval({"y_true": y_true.detach().cpu(), "y_pred": y_pred.detach().cpu()})["rocauc"])
 
 
+def ci95_interval(values: list[float]) -> dict[str, Any]:
+    n = len(values)
+    if n < 2:
+        return {
+            "ci_method": "undefined_n_lt_2",
+            "low": "",
+            "high": "",
+            "stderr": "",
+            "small_sample_warning": n < 5,
+        }
+    mean = statistics.mean(values)
+    std = statistics.stdev(values)
+    stderr = std / math.sqrt(n)
+    if n - 1 in STUDENT_T_975:
+        crit = STUDENT_T_975[n - 1]
+        method = "student_t"
+    else:
+        crit = 1.96
+        method = "normal_approx_ci95"
+    return {
+        "ci_method": method,
+        "low": mean - crit * stderr,
+        "high": mean + crit * stderr,
+        "stderr": stderr,
+        "small_sample_warning": n < 5,
+    }
+
+
 def graph_to_nx(data: Data) -> nx.Graph:
     graph = nx.Graph()
     graph.add_nodes_from(range(int(data.num_nodes)))
@@ -460,12 +512,15 @@ def prepare_dataset(
     for idx in indices:
         cache_path = cache_dir / f"graph_{idx}.pt"
         if cache_path.exists():
+            load_start = time.perf_counter()
             data, meta = torch.load(cache_path, map_location="cpu", weights_only=False)
+            times["warm_artifact_load_time_sec"] += time.perf_counter() - load_start
             stats["cache_hit"] += 1
         else:
             data, meta = prepare_graph(dataset[idx], graph_id=idx, variant=variant, path_radius=path_radius, cycle_radius=cycle_radius)
             torch.save((data, meta), cache_path)
             stats["cache_miss"] += 1
+            times["cold_preprocess_time_sec"] += float(meta.get("preprocess_time_sec", 0.0))
         rows.append(data)
         for key in ("num_chordless_cycles", "num_cp_support_edges", "num_cc_support_edges"):
             stats[key] += int(meta.get(key, 0))
@@ -480,6 +535,12 @@ def prepare_dataset(
     meta_out["preprocessing_failures"] = int(stats["edge_index_failures"] + stats["edge_attr_failures"])
     meta_out["edge_index_preserved"] = int(stats["edge_index_failures"]) == 0
     meta_out["edge_attr_preserved"] = int(stats["edge_attr_failures"]) == 0
+    if int(stats["cache_miss"]) and int(stats["cache_hit"]):
+        meta_out["cache_state"] = "mixed"
+    elif int(stats["cache_miss"]):
+        meta_out["cache_state"] = "cold"
+    else:
+        meta_out["cache_state"] = "warm"
     return rows, meta_out
 
 
@@ -508,8 +569,9 @@ class MolHIVGINE(nn.Module):
             self.convs.append(GINEConv(mlp))
         self.cc_adapter = CCFeatAdapter(cc_dim, hidden_dim) if self.spec.use_ccfeat else None
         self.path_adapter = HopStratifiedAdapter(hidden_dim, path_radius, share_hop_weights=True) if self.spec.use_pathmask else None
+        neutral_width = max(1, int(round(hidden_dim * 70 / 64)))
         self.parameter_matched = (
-            nn.Sequential(nn.Linear(hidden_dim, hidden_dim * 2), nn.ReLU(), nn.Linear(hidden_dim * 2, hidden_dim))
+            nn.Sequential(nn.Linear(hidden_dim, neutral_width), nn.ReLU(), nn.Linear(neutral_width, hidden_dim))
             if variant == "parameter_matched_base" else None
         )
         self.head = nn.Linear(hidden_dim, 1)
@@ -604,7 +666,40 @@ def evaluate(
     }
 
 
-def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
+def parameter_match_metadata(model: nn.Module, variant: str, target_num_params: int = 46084) -> dict[str, Any]:
+    actual = count_parameters(model)
+    diff = abs(actual - target_num_params)
+    pct = 100.0 * diff / float(target_num_params)
+    if variant != "parameter_matched_base":
+        status = ""
+    elif diff == 0:
+        status = "exact"
+    elif pct <= 1.0:
+        status = "within_1pct"
+    elif pct <= 2.0:
+        status = "within_2pct"
+    else:
+        status = "not_matched"
+    return {
+        "target_num_params": target_num_params if variant == "parameter_matched_base" else "",
+        "actual_num_params": actual,
+        "absolute_param_difference": diff if variant == "parameter_matched_base" else "",
+        "parameter_difference_pct": f"{pct:.6f}" if variant == "parameter_matched_base" else "",
+        "parameter_match_status": status,
+    }
+
+
+def protocol_name(args: argparse.Namespace) -> str:
+    if args.smoke:
+        return "smoke"
+    if args.integration_smoke:
+        return "integration_smoke"
+    if args.convergence_pilot:
+        return "convergence_pilot"
+    return "official_ogb_split"
+
+
+def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list[dict]]:
     env_meta = getattr(args, "environment_meta", molecular_environment_metadata(strict=True))
     run_wall_start = time.perf_counter()
     dataset, split, evaluator = load_dataset(args.data_root)
@@ -634,7 +729,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
         protocol = "smoke"
     else:
         split = split_indices(split, args.limit_graphs)
-        protocol = "integration_smoke" if args.integration_smoke else "official_ogb_split"
+        protocol = protocol_name(args)
     all_indices = sorted(set(int(i) for key in split for i in split[key].tolist()))
     prepared, prep_meta = prepare_dataset(
         dataset,
@@ -652,6 +747,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
     rows = []
+    epoch_rows = []
     commit = git_commit()
     cfg_hash = stable_hash(vars(args))
     for seed in args.seeds:
@@ -677,9 +773,10 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
         best_epoch = 0
         metric_status = "ok"
         test_evaluations = 0
+        bad_epochs = 0
         for epoch in range(1, args.epochs + 1):
             t0 = time.perf_counter()
-            train_one_epoch(model, train_loader, optimizer, device)
+            train_loss = train_one_epoch(model, train_loader, optimizer, device)
             train_time += time.perf_counter() - t0
             e0 = time.perf_counter()
             valid_eval = evaluate(model, valid_loader, evaluator, device, split_name="valid", protocol=protocol)
@@ -687,10 +784,31 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
             valid = float(valid_eval["value"])
             if valid_eval["metric_status"] != "ok":
                 metric_status = valid_eval["metric_status"]
-            if not math.isnan(valid) and valid > best_valid:
+            improved = not math.isnan(valid) and valid > best_valid
+            if improved:
                 best_valid = valid
                 best_epoch = epoch
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                bad_epochs = 0
+            else:
+                bad_epochs += 1
+            epoch_rows.append({
+                "track": args.track,
+                "dataset": "ogbg-molhiv",
+                "protocol": protocol,
+                "backbone": args.backbone,
+                "variant": args.variant,
+                "seed": seed,
+                "epoch": epoch,
+                "train_loss": train_loss,
+                "valid_rocauc": valid,
+                "is_best_epoch": improved,
+                "validation_improved": improved,
+                "run_status": "ok" if valid_eval["metric_status"] == "ok" else valid_eval["metric_status"],
+                "config_hash": cfg_hash,
+            })
+            if args.early_stopping_patience and bad_epochs >= args.early_stopping_patience:
+                break
         if best_state is not None:
             model.load_state_dict(best_state)
         e0 = time.perf_counter()
@@ -710,6 +828,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
         total_wall_time = preprocess_wall_elapsed + seed_wall_elapsed
         run_status = "smoke_metric_undefined" if metric_status != "ok" and args.smoke else "ok"
         meta = variant_metadata(args.variant)
+        param_meta = parameter_match_metadata(model, args.variant)
         pathmask_backend = meta["pathmask_backend"] if meta["use_pathmask"] else "none"
         path_enum_backend = PATH_ENUM_BACKEND_CP if meta["use_pathmask"] else "none"
         cycle_enum_backend = CYCLE_ENUM_BACKEND if meta["use_ccfeat"] else "none"
@@ -757,6 +876,9 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
             "inference_time_sec": f"{inference_time:.6f}",
             "total_time_sec": f"{total_wall_time:.6f}",
             "total_wall_time_sec": f"{total_wall_time:.6f}",
+            "cache_state": prep_meta.get("cache_state", ""),
+            "cold_preprocess_time_sec": f"{prep_meta.get('cold_preprocess_time_sec', 0.0):.6f}",
+            "warm_artifact_load_time_sec": f"{prep_meta.get('warm_artifact_load_time_sec', 0.0):.6f}",
             "peak_gpu_mem_mb": f"{peak_gpu_mem_mb(device):.3f}",
             "peak_cpu_mem_mb": "",
             "cache_hit": prep_meta.get("cache_hit", 0),
@@ -771,12 +893,16 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
             **env_meta,
             "smoke_only": bool(args.smoke or args.integration_smoke),
             "integration_smoke": bool(args.integration_smoke),
-            "exclude_from_final_summary": bool(args.smoke or args.integration_smoke),
+            "exclude_from_final_summary": bool(args.smoke or args.integration_smoke or args.convergence_pilot),
             "limit_graphs": args.limit_graphs or "",
             "legacy_fidelity": "partial" if args.track == "legacy_reproduction" else "",
+            "pilot_only": bool(args.convergence_pilot),
+            "configuration_selection_source": "predefined_or_validation",
+            "test_used_for_configuration_selection": False,
+            **param_meta,
             **split_meta,
         })
-    return rows, summarize_rows(rows)
+    return rows, summarize_rows(rows), epoch_rows
 
 
 def summarize_rows(rows: list[dict]) -> list[dict]:
@@ -797,8 +923,8 @@ def summarize_rows(rows: list[dict]) -> list[dict]:
         valid = [float(row["valid_value"]) for row in values]
         test = [float(row["test_value"]) for row in values]
         std = statistics.stdev(test) if len(test) > 1 else 0.0
-        stderr = std / math.sqrt(len(test)) if test else 0.0
         mean = statistics.mean(test)
+        ci = ci95_interval(test)
         out.append({
             "track": track,
             "dataset": dataset,
@@ -809,9 +935,11 @@ def summarize_rows(rows: list[dict]) -> list[dict]:
             "valid_std": statistics.stdev(valid) if len(valid) > 1 else 0.0,
             "test_mean": mean,
             "test_std": std,
-            "test_stderr": stderr,
-            "test_ci95_low": mean - 1.96 * stderr,
-            "test_ci95_high": mean + 1.96 * stderr,
+            "test_stderr": ci["stderr"],
+            "ci_method": ci["ci_method"],
+            "test_ci95_low": ci["low"],
+            "test_ci95_high": ci["high"],
+            "small_sample_warning": ci["small_sample_warning"],
             "mean_delta_vs_base": "",
             "delta_ci95_low": "",
             "delta_ci95_high": "",
@@ -899,6 +1027,48 @@ def write_data_pilot(args: argparse.Namespace) -> None:
     merge_csv_by_key(out / "molhiv_structural_stats.csv", list(structural[0]), structural, ("variant", "limit_graphs"))
 
 
+def cache_size_mb(path: Path) -> float:
+    if not path.exists():
+        return 0.0
+    return sum(item.stat().st_size for item in path.glob("**/*") if item.is_file()) / (1024 * 1024)
+
+
+def run_precompute_cache_only(args: argparse.Namespace) -> Path:
+    dataset, split, _ = load_dataset(args.data_root)
+    selected = split_indices(split, args.limit_graphs)
+    indices = sorted(set(int(i) for key in selected for i in selected[key].tolist()))
+    _, meta = prepare_dataset(
+        dataset,
+        indices,
+        variant=args.variant,
+        path_radius=args.path_radius,
+        cycle_radius=args.cycle_radius,
+        cache_dir=args.cache_dir,
+        smoke=False,
+    )
+    cache_path = Path(args.cache_dir) / "prepared" / args.variant / f"K{args.path_radius}_R{args.cycle_radius}"
+    report = [{
+        "dataset": "ogbg-molhiv",
+        "variant": args.variant,
+        "path_radius_K": args.path_radius,
+        "cycle_radius_R": args.cycle_radius,
+        "num_graphs": len(indices),
+        "cache_files": len(list(cache_path.glob("graph_*.pt"))),
+        "cache_size_mb": f"{cache_size_mb(cache_path):.3f}",
+        "cache_state": meta.get("cache_state", ""),
+        "cache_hit": meta.get("cache_hit", 0),
+        "cache_miss": meta.get("cache_miss", 0),
+        "cold_preprocess_time_sec": f"{meta.get('cold_preprocess_time_sec', 0.0):.6f}",
+        "warm_artifact_load_time_sec": f"{meta.get('warm_artifact_load_time_sec', 0.0):.6f}",
+        "edge_index_preserved": meta.get("edge_index_preserved", False),
+        "edge_attr_preserved": meta.get("edge_attr_preserved", False),
+        "run_status": "ok" if len(list(cache_path.glob("graph_*.pt"))) == len(indices) else "incomplete",
+    }]
+    out = Path(args.save_dir) / "molhiv_cache_precompute_report.csv"
+    merge_csv_by_key(out, list(report[0]), report, ("dataset", "variant", "path_radius_K", "cycle_radius_R"))
+    return out
+
+
 def write_cost_manifest(args: argparse.Namespace, rows: list[dict]) -> None:
     out = Path(args.save_dir).parents[0] if Path(args.save_dir).name in {"smoke", "integration", "pilot_runs", "legacy"} else Path(args.save_dir)
     path = out / "phase_d_cost_manifest.csv"
@@ -933,6 +1103,8 @@ def output_paths(args: argparse.Namespace) -> tuple[Path, Path]:
         return unique_path(save_dir / "molhiv_integration_runs.csv", args.resume, args.skip_completed), save_dir / "molhiv_integration_summary.csv"
     if args.track == "legacy_reproduction":
         return unique_path(save_dir / "molhiv_legacy_smoke.csv", args.resume, args.skip_completed), save_dir / "molhiv_legacy_summary.csv"
+    if args.convergence_pilot:
+        return unique_path(save_dir / "molhiv_convergence_pilot_runs.csv", args.resume, args.skip_completed), save_dir / "molhiv_convergence_pilot_summary.csv"
     return unique_path(save_dir / "molhiv_pilot_runs.csv", args.resume, args.skip_completed), save_dir / "molhiv_pilot_summary.csv"
 
 
@@ -953,6 +1125,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dropout", type=float, default=0.0)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--pilot_data_only", action="store_true")
+    parser.add_argument("--precompute_cache_only", action="store_true")
     parser.add_argument("--diagnose_splits", action="store_true")
     parser.add_argument("--diagnose_naive_limit", action="store_true")
     parser.add_argument("--smoke", action="store_true")
@@ -961,6 +1134,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--smoke_valid_size", type=int, default=32)
     parser.add_argument("--smoke_test_size", type=int, default=32)
     parser.add_argument("--integration_smoke", action="store_true")
+    parser.add_argument("--convergence_pilot", action="store_true")
+    parser.add_argument("--early_stopping_patience", type=int, default=0)
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--skip_completed", action="store_true")
@@ -999,13 +1174,20 @@ def main() -> int:
             write_data_pilot(args)
             print(f"pilot_data_dir={args.save_dir}")
             return 0
-        rows, summary = run_training(args)
+        if args.precompute_cache_only:
+            path = run_precompute_cache_only(args)
+            print(f"cache_precompute_report={path}")
+            return 0
+        rows, summary, epoch_rows = run_training(args)
         runs_path, summary_path = output_paths(args)
         existing = read_csv(runs_path) if (args.resume or args.skip_completed) else []
         seen = {(row.get("track"), row.get("variant"), row.get("seed"), row.get("config_hash")) for row in existing}
         merged = existing + [row for row in rows if (row.get("track"), row.get("variant"), str(row.get("seed")), row.get("config_hash")) not in seen]
         write_csv(runs_path, RUN_FIELDS, merged)
         write_csv(summary_path, SUMMARY_FIELDS, summarize_rows(merged))
+        if epoch_rows:
+            epoch_path = runs_path.with_name(runs_path.stem.replace("_runs", "_learning_curves") + runs_path.suffix)
+            write_csv(epoch_path, EPOCH_FIELDS, epoch_rows)
         write_cost_manifest(args, rows)
         print(f"runs={runs_path}")
         print(f"summary={summary_path}")

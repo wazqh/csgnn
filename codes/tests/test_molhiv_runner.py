@@ -12,12 +12,15 @@ from torch_geometric.data import Data
 import experiments.run_molhiv as molhiv
 from experiments.run_molhiv import (
     build_class_aware_smoke_split,
+    ci95_interval,
     ensure_rocauc_defined,
     evaluator_rocauc,
     graph_to_nx,
     label_stats_for_indices,
     mask_nan_labels,
     prepare_graph,
+    MolHIVGINE,
+    count_parameters,
     rocauc_precondition,
     split_indices,
     stable_hash,
@@ -128,6 +131,27 @@ def test_parameter_matched_base_has_no_structural_data():
     meta = variant_metadata("parameter_matched_base")
     assert not meta["use_pathmask"]
     assert not meta["use_ccfeat"]
+
+
+def test_parameter_matched_base_is_within_two_percent_of_full_cem():
+    full = MolHIVGINE(variant="full_cem_bfs_cc", hidden_dim=64, num_layers=3, dropout=0.0, path_radius=3, cc_dim=8)
+    matched = MolHIVGINE(variant="parameter_matched_base", hidden_dim=64, num_layers=3, dropout=0.0, path_radius=3, cc_dim=0)
+    full_params = count_parameters(full)
+    matched_params = count_parameters(matched)
+    assert abs(matched_params - full_params) / full_params <= 0.02
+
+
+def test_parameter_matched_base_parameters_participate_in_backward():
+    from torch_geometric.loader import DataLoader
+
+    data = _mol_graph()
+    batch = next(iter(DataLoader([data], batch_size=1)))
+    model = MolHIVGINE(variant="parameter_matched_base", hidden_dim=64, num_layers=3, dropout=0.0, path_radius=3, cc_dim=0)
+    out = model(batch)
+    out.sum().backward()
+    grads = [param.grad for name, param in model.named_parameters() if name.startswith("parameter_matched")]
+    assert grads
+    assert all(grad is not None for grad in grads)
 
 
 def test_config_hash_distinguishes_all_variants():
@@ -344,8 +368,32 @@ def test_run_rows_contain_environment_metadata():
 
 
 def test_run_rows_contain_edge_preservation_and_wall_time_metadata():
-    for field in ("edge_index_preserved", "edge_attr_preserved", "total_wall_time_sec"):
+    for field in (
+        "edge_index_preserved",
+        "edge_attr_preserved",
+        "total_wall_time_sec",
+        "cache_state",
+        "cold_preprocess_time_sec",
+        "warm_artifact_load_time_sec",
+        "configuration_selection_source",
+        "test_used_for_configuration_selection",
+    ):
         assert field in molhiv.RUN_FIELDS
+
+
+def test_n3_ci_uses_student_t_and_small_sample_warning():
+    ci = ci95_interval([0.70, 0.71, 0.72])
+    assert ci["ci_method"] == "student_t"
+    assert ci["small_sample_warning"] is True
+    normal_half_width = 1.96 * ci["stderr"]
+    assert ci["high"] - 0.71 > normal_half_width
+
+
+def test_n1_ci_is_undefined():
+    ci = ci95_interval([0.70])
+    assert ci["ci_method"] == "undefined_n_lt_2"
+    assert ci["low"] == ""
+    assert ci["high"] == ""
 
 
 def test_prepare_dataset_reports_edge_preservation_booleans():
@@ -439,6 +487,19 @@ def test_gpu_script_supports_integration_modes():
     integration_section = text.split("integration-base)", 1)[1].split("pilot-seeds012)", 1)[0]
     assert "--integration_smoke" in integration_section
     assert "--limit_graphs" not in integration_section
+
+
+def test_gpu_script_supports_cache_precompute_and_convergence_modes():
+    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
+    assert "precompute-pilot-caches)" in text
+    assert "convergence-core-seeds012)" in text
+    assert "convergence-components-seeds012)" in text
+    assert "--precompute_cache_only" in text
+    assert "--convergence_pilot" in text
+    assert "--early_stopping_patience 10" in text
+    precompute_section = text.split("precompute-pilot-caches)", 1)[1].split("convergence-core-seeds012)", 1)[0]
+    assert "base" not in precompute_section
+    assert "parameter_matched_base" not in precompute_section
 
 
 def test_data_pilot_writes_all_expected_stats():

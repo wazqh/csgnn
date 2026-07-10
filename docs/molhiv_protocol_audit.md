@@ -77,6 +77,33 @@ training/evaluation section only, so `preprocess_time_sec + train_time_sec`
 could exceed `total_time_sec`. Those rows remain valid smoke-path checks but
 are not final timing records.
 
+## Pilot Controls
+
+Pilot summaries use Student-t 95% intervals when at least two matched runs are
+available and mark `small_sample_warning=True` for `n < 5`. One-run intervals
+are recorded as undefined. Treatment-effect intervals and deltas must use
+matched seed rows.
+
+The strict `parameter_matched_base` is a neutral residual node adapter with no
+PathMask or CCFeat inputs. For the Phase D GINE configuration, it is within 2%
+of `full_cem_bfs_cc` parameter count and its parameters participate in the
+forward/backward pass. It preserves the original molecular edges and uses only
+original node and bond features.
+
+Cache state is reported explicitly:
+
+- `cache_state=cold`: all artifacts compiled in the run.
+- `cache_state=warm`: all artifacts loaded from cache.
+- `cache_state=mixed`: a mixture of hits and misses.
+
+Cold preprocessing is reported separately from `train_time_sec`. Use
+`--precompute_cache_only` to compile structural artifacts without training.
+
+Convergence pilots are predefined and validation-driven. They use validation
+learning curves, best-epoch distribution, training-loss behavior, runtime, and
+parameter matching. Test scores are evaluated exactly once after restoring the
+validation-best checkpoint and are not used for configuration selection.
+
 ## Molecular Environment Preflight
 
 Every non-dry-run MolHIV command now runs a strict molecular environment
