@@ -15,7 +15,7 @@ def test_chordless_cache_preserves_original_edges_and_stratifies_cp():
     graph = nx.Graph()
     graph.add_edges_from([(0, 1), (1, 2), (2, 3), (3, 0), (0, 2)])
 
-    run_root = Path("test_outputs") / f"preprocess_{uuid4().hex}"
+    run_root = Path("tmp") / "tests" / f"preprocess_{uuid4().hex}"
     cache_root = run_root / "processed_chordless"
     stats_root = run_root / "preprocess_stats"
 

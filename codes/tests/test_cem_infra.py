@@ -61,7 +61,7 @@ def test_compile_cem_artifacts_preserves_original_edge_index_and_uses_bfs_defaul
 
 def test_cem_cache_key_separates_path_and_cycle_radius():
     graph = nx.cycle_graph(6)
-    root = Path("test_outputs") / f"cem_cache_{uuid4().hex}"
+    root = Path("tmp") / "tests" / f"cem_cache_{uuid4().hex}"
 
     first = load_or_compile_cem_artifacts(
         graph,
