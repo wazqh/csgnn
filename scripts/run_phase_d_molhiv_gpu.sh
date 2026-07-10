@@ -16,7 +16,7 @@ print(torch.version.cuda)
 print(torch.cuda.get_device_name(0))
 PY
 
-mkdir -p results/molhiv/smoke results/molhiv/integration results/molhiv/pilot_runs results/molhiv/legacy logs/molhiv cache/molhiv datasets/ogb
+mkdir -p results/molhiv/smoke results/molhiv/integration results/molhiv/pilot_runs results/molhiv/legacy results/molhiv/cache_precompute results/molhiv/convergence_core results/molhiv/convergence_components results/molhiv/learning_curves logs/molhiv logs/molhiv/cache_precompute logs/molhiv/convergence_core logs/molhiv/convergence_components cache/molhiv datasets/ogb
 
 python codes/scripts/check_molecular_environment.py \
   --strict \

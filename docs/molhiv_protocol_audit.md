@@ -63,7 +63,16 @@ ROC-AUC is evaluated exactly once after restoring the validation-best state.
 
 MolHIV result rows use non-overlapping timing fields:
 
-- `preprocess_time_sec`: structural artifact construction/cache-load time.
+- `preprocess_time_sec`: structural preprocessing and artifact-load accounting.
+- `cache_state`: `none`, `cold`, `warm`, or `mixed`. Base and
+  `parameter_matched_base` report `none` because they do not build or consume
+  structural artifacts.
+- `cold_preprocess_time_sec`: time spent creating previously absent structural
+  artifacts.
+- `warm_artifact_load_time_sec`: time spent loading existing structural
+  artifacts.
+- `path_compile_time_sec`, `cycle_enum_time_sec`, and
+  `feature_build_time_sec`: structural preprocessing subcomponents.
 - `train_time_sec`: optimizer-step time across training batches.
 - `eval_time_sec`: validation evaluation time, including epoch validation and
   final validation after restoring the best checkpoint.
@@ -79,30 +88,66 @@ are not final timing records.
 
 ## Pilot Controls
 
-Pilot summaries use Student-t 95% intervals when at least two matched runs are
-available and mark `small_sample_warning=True` for `n < 5`. One-run intervals
-are recorded as undefined. Treatment-effect intervals and deltas must use
-matched seed rows.
+Pilot summaries use Student-t 95% intervals for `n >= 2`:
+`mean +/- t_(0.975,n-1) * sample_std / sqrt(n)`. The runner uses
+`scipy.stats.t.ppf` when available and an internal critical-value table for
+common small-sample degrees of freedom otherwise. For `n = 0`, mean and interval
+fields are undefined. For `n = 1`, the mean is recorded and the standard
+deviation/interval are undefined. Rows mark `small_sample_warning=True` for
+`n < 5`. The `n = 3` pilot therefore uses Student-t, not a normal 1.96
+approximation.
 
-The strict `parameter_matched_base` is a neutral residual node adapter with no
-PathMask or CCFeat inputs. For the Phase D GINE configuration, it is within 2%
-of `full_cem_bfs_cc` parameter count and its parameters participate in the
-forward/backward pass. It preserves the original molecular edges and uses only
-original node and bond features.
+Treatment-effect intervals are paired: each delta is computed as
+`treatment_seed - base_seed` using matched seeds only. Unmatched treatment or
+control seeds are excluded from the paired uncertainty estimate.
 
-Cache state is reported explicitly:
+The strict `parameter_matched_base` is a neutral residual node adapter:
+`h_out = h + MLP_neutral(h)`. The adapter width is selected by a parameter-count
+search only; no validation or test metric is inspected. For the Phase D GINE
+configuration, `full_cem_bfs_cc` has 46084 parameters and
+`parameter_matched_base` has 46087 parameters, a 0.006510% difference
+(`within_1pct`). The control has no PathMask or CCFeat inputs, does not read
+structural artifacts, preserves original `edge_index` and `edge_attr`, retains
+the same GINE depth, and all added adapter parameters participate in backward
+passes.
 
-- `cache_state=cold`: all artifacts compiled in the run.
-- `cache_state=warm`: all artifacts loaded from cache.
-- `cache_state=mixed`: a mixture of hits and misses.
+Use `--precompute_cache_only` to compile structural artifacts without model
+construction, optimizer construction, validation, test evaluation, or training.
+The supported precompute variants are `ccfeat_binary_count`, `pathmask_bfs`,
+and `full_cem_bfs_cc`. Base and `parameter_matched_base` are rejected for
+precompute because they should not create structural cache files. The precompute
+report records expected/actual cache file counts, completeness, cache state,
+cold/warm counts, and cache size. For full official MolHIV the expected artifact
+count is 41127.
 
-Cold preprocessing is reported separately from `train_time_sec`. Use
-`--precompute_cache_only` to compile structural artifacts without training.
+Future training writes one learning-curve row per epoch under
+`results/molhiv/learning_curves/`. Rows include train loss, validation ROC-AUC,
+whether validation improved at that epoch, whether the epoch became the restored
+best checkpoint, learning rate, epoch train/validation timing, checkpoint-saved
+status, and run status/error fields. The existing 5-epoch pilot did not contain
+sufficient per-epoch logs for reconstruction, so the audit marks those learning
+curves as `insufficient_logging`.
 
-Convergence pilots are predefined and validation-driven. They use validation
-learning curves, best-epoch distribution, training-loss behavior, runtime, and
-parameter matching. Test scores are evaluated exactly once after restoring the
-validation-best checkpoint and are not used for configuration selection.
+Convergence pilots are predefined and validation-driven:
+
+- `convergence-core-seeds012`: variants `base`, `parameter_matched_base`, and
+  `full_cem_bfs_cc`; seeds `0,1,2`; 30 epochs; patience 10; full official OGB
+  split/evaluator; GINE; K=3; R=6; CUDA.
+- `convergence-components-seeds012`: variants `base`, `ccfeat_binary_count`,
+  `pathmask_bfs`, and `full_cem_bfs_cc`; otherwise the same settings.
+
+Convergence rows use `protocol=convergence_pilot`, `pilot_only=True`,
+`exclude_from_final_summary=True`,
+`configuration_selection_source=predefined_or_validation`,
+`test_used_for_configuration_selection=False`,
+`selection_metric=valid_rocauc`, `checkpoint_selection_split=valid`, and
+`test_evaluations=1`. Test ROC-AUC is evaluated exactly once after restoring
+the validation-best checkpoint and is not used to choose epoch budget, patience,
+architecture, K, R, hidden dimension, or learning rate.
+
+Summary isolation is explicit. Smoke, integration, pilot, convergence, final,
+and legacy rows are filtered into their own summary scopes. Legacy partial
+reproduction rows are never mixed with unified CEM summaries.
 
 ## Molecular Environment Preflight
 
