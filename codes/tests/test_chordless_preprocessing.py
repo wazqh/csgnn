@@ -4,7 +4,7 @@ from uuid import uuid4
 import networkx as nx
 import torch
 
-from csgnn.preprocessing import load_or_preprocess_graph
+from csgnn.preprocessing import load_or_preprocess_graph, preprocessing_cache_subdir
 
 
 def _edge_set(edge_index):
@@ -35,8 +35,9 @@ def test_chordless_cache_preserves_original_edges_and_stratifies_cp():
     assert payload["cc_membership"].shape[0] == 2
     assert payload["num_chord_edges"] >= 1
 
-    cache_path = cache_root / "toy" / "k3" / "square_with_chord.pt"
-    stats_path = stats_root / "toy_k3.csv"
+    cache_subdir = preprocessing_cache_subdir(k=3)
+    cache_path = cache_root / "toy" / cache_subdir / "square_with_chord.pt"
+    stats_path = stats_root / f"toy_{cache_subdir}.csv"
     assert cache_path.exists()
     assert stats_path.exists()
 
