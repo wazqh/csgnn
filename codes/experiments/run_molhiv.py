@@ -47,7 +47,7 @@ RUN_FIELDS = [
     "peak_gpu_mem_mb", "peak_cpu_mem_mb", "cache_hit", "cache_miss",
     "edge_index_preserved", "edge_attr_preserved",
     "device", "git_commit", "config_hash", "run_status", "error",
-    "numpy_version", "rdkit_version", "ogb_version", "torch_version", "pyg_version",
+    "numpy_version", "rdkit_distribution", "rdkit_version", "ogb_version", "torch_version", "pyg_version",
     "environment_abi_status", "environment_preflight_passed",
     "smoke_only", "integration_smoke", "exclude_from_final_summary", "limit_graphs", "legacy_fidelity",
     "smoke_subset_seed", "smoke_subset_class_aware",
@@ -93,6 +93,7 @@ def molecular_environment_metadata(strict: bool = True) -> dict[str, Any]:
     versions = report.get("versions", {})
     meta = {
         "numpy_version": versions.get("numpy", ""),
+        "rdkit_distribution": versions.get("rdkit_distribution", ""),
         "rdkit_version": versions.get("rdkit_version", ""),
         "ogb_version": versions.get("ogb", ""),
         "torch_version": versions.get("torch", ""),

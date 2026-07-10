@@ -332,6 +332,7 @@ def test_result_rows_record_smoke_subset_label_counts():
 def test_run_rows_contain_environment_metadata():
     for field in (
         "numpy_version",
+        "rdkit_distribution",
         "rdkit_version",
         "ogb_version",
         "torch_version",
