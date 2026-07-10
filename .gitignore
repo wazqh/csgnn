@@ -17,6 +17,7 @@ results/
 logs/
 cache/
 tmp/
+test_outputs/
 backups/
 synthetic/results/
 synthetic/logs/
