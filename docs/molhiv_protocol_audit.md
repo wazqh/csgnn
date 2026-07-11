@@ -200,6 +200,63 @@ Summary isolation is explicit. Smoke, integration, pilot, convergence, final,
 and legacy rows are filtered into their own summary scopes. Legacy partial
 reproduction rows are never mixed with unified CEM summaries.
 
+## Convergence Core V2 Preparation
+
+The completed `convergence-core-seeds012` result is preserved as the v1
+convergence pilot under `results/molhiv/convergence_core/`,
+`logs/molhiv/convergence_core/`, and
+`results/molhiv/learning_curves/convergence_core_learning_curves.csv`. It used
+variants `base`, `parameter_matched_base`, and `full_cem_bfs_cc`; seeds
+`0,1,2`; maximum 30 epochs; patience 10; full official MolHIV split/evaluator;
+GINE; K=3; R=6; CUDA. The raw metrics are not rewritten.
+
+The v1 audit found that Base and ParameterMatchedBase did not have per-epoch
+learning-curve rows, while Full CEM did. It also found validation-curve boundary
+signals: Base seed 0 selected epoch 30, Full CEM seed 2 selected epoch 28, and
+Full CEM seed 1 still had a positive late validation slope. The decision to
+prepare a 50-epoch v2 core run is based only on validation learning curves,
+best-epoch distribution, and logging completeness. Test ROC-AUC was not used.
+
+`convergence-core-v2-seeds012` is the clean v2 protocol. It uses the same
+dataset, official split/evaluator, GINE backbone, variants, seeds, K, R, and
+CUDA device policy as v1, but increases the maximum epoch budget to 50 and
+records `protocol=convergence_pilot_v2`,
+`configuration_selection_source=validation_curve_audit_v1`,
+`test_used_for_configuration_selection=False`, `epoch_budget_previous=30`,
+`epoch_budget_current=50`, and
+`epoch_budget_change_reason=validation_curve_boundary_and_logging_gap`.
+
+V2 learning curves are written to
+`results/molhiv/learning_curves/convergence_core_v2_learning_curves.csv`.
+Every variant, including `base` and `parameter_matched_base`, uses the same
+epoch writer. Each completed epoch records train loss, validation ROC-AUC,
+learning rate, validation-improved status, best-valid-so-far, best-epoch flag,
+epoch train/validation timing, checkpoint-saved status, early-stop counter,
+early-stop trigger status, run status, error, and config hash. Learning-curve
+rows are merged atomically by `(track, protocol, variant, seed, epoch,
+config_hash)` so separate variant invocations cannot overwrite each other.
+
+V2 convergence checkpoints are stored under
+`results/molhiv/convergence_core_v2/checkpoints/<variant>/seed_<seed>/` as
+`best.pt`, `last.pt`, and `state.json`. Checkpoints include model state,
+optimizer state, scheduler state when present, Python/NumPy/PyTorch CPU and CUDA
+RNG state, variant, seed, epoch, best epoch, best validation value, early-stop
+counter, config hash, git commit, protocol, K, R, cache schema/version, and
+structural config hash for structural variants. Resume requires matching
+variant, seed, protocol, and config hash; incompatible checkpoints are rejected.
+Resume does not duplicate epoch rows, and test evaluation remains exactly once
+after restoring the validation-best checkpoint.
+
+Structural run rows now record `cache_created_git_commit`,
+`cache_validated_by_git_commit`, and `provenance_warning` in addition to schema,
+preprocessing version, structural config hash, manifest path, source graph digest
+validation, and provenance status. For the current Full CEM V2 cache, the cache
+was created at `e6548ee` and later validated by the committed runner; rows mark
+`provenance_warning=precommit_cache_build` and
+`cache_provenance_status=validated_v2_with_warning`. Base controls record
+`cache_state=none`, empty structural cache fields, and
+`cache_provenance_status=not_applicable`.
+
 ## Molecular Environment Preflight
 
 Every non-dry-run MolHIV command now runs a strict molecular environment

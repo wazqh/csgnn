@@ -551,7 +551,15 @@ def test_smoke_protocol_never_fabricates_rocauc_half():
     assert stats.get("value") != 0.5
 
 
-def _run_training_with_validation_sequence(valid_values: list[float]):
+def _run_training_with_validation_sequence(
+    valid_values: list[float],
+    *,
+    variant: str = "base",
+    convergence_protocol: str = "",
+    save_dir: Path | None = None,
+    resume: bool = False,
+    checkpoint_every: int = 0,
+):
     class TinyDataset:
         data = SimpleNamespace(y=torch.tensor([[0.0], [1.0], [0.0], [1.0], [0.0], [1.0]]))
 
@@ -582,13 +590,26 @@ def _run_training_with_validation_sequence(valid_values: list[float]):
         return TinyDataset(), split, object()
 
     def fake_prepare_dataset(dataset, indices, **kwargs):
-        return [dataset[idx] for idx in indices], {
+        meta = {
             "cache_state": "none",
             "cache_hit": 0,
             "cache_miss": 0,
             "edge_index_preserved": True,
             "edge_attr_preserved": True,
+            "cache_provenance_status": "not_applicable",
         }
+        if kwargs.get("variant") == "full_cem_bfs_cc":
+            meta.update({
+                "cache_state": "warm",
+                "cache_schema_version": 2,
+                "preprocessing_version": molhiv.PREPROCESSING_VERSION,
+                "structural_config_hash": "752059d8b180af2cbaf1",
+                "cache_manifest_path": "/tmp/cache_manifest.json",
+                "source_graph_digest_validation": "ok",
+                "cache_provenance_status": "v2_validated",
+                "created_git_commit": "e6548ee",
+            })
+        return [dataset[idx] for idx in indices], meta
 
     def fake_train_one_epoch(model, loader, optimizer, device):
         state["epoch"] += 1
@@ -621,7 +642,7 @@ def _run_training_with_validation_sequence(valid_values: list[float]):
         molhiv.evaluate = fake_evaluate
         args = SimpleNamespace(
             track="unified_cem",
-            variant="base",
+            variant=variant,
             backbone="GINE",
             seeds=[0],
             epochs=3,
@@ -636,14 +657,20 @@ def _run_training_with_validation_sequence(valid_values: list[float]):
             device="cpu",
             data_root=str(ROOT / "tmp" / "tests" / "molhiv_fake_data"),
             cache_dir=str(ROOT / "tmp" / "tests" / "molhiv_fake_cache"),
+            save_dir=str(save_dir or (ROOT / "tmp" / "tests" / "molhiv_fake_results")),
+            log_dir=str(ROOT / "tmp" / "tests" / "molhiv_fake_logs"),
             smoke=False,
             integration_smoke=False,
-            convergence_pilot=False,
+            convergence_pilot=bool(convergence_protocol),
+            convergence_protocol=convergence_protocol,
             final_run=False,
             cache_schema_version=2,
             force_rebuild_cache=False,
             validate_cache_only=False,
             early_stopping_patience=0,
+            resume=resume,
+            skip_completed=False,
+            checkpoint_every=checkpoint_every,
             limit_graphs=None,
             smoke_subset_seed=0,
             smoke_train_size=64,
@@ -691,6 +718,93 @@ def test_nan_validation_value_does_not_become_best_checkpoint():
     assert [row["validation_improved"] for row in epoch_rows] == [False, True, False]
 
 
+def test_core_variants_all_write_same_epoch_schema_and_v2_budget_metadata():
+    for variant in ("base", "parameter_matched_base", "full_cem_bfs_cc"):
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, epoch_rows, _ = _run_training_with_validation_sequence(
+                [0.60, 0.70, 0.65],
+                variant=variant,
+                convergence_protocol="convergence_pilot_v2",
+                save_dir=Path(tmp),
+                checkpoint_every=1,
+            )
+        assert len(epoch_rows) == 3
+        assert all(set(row) == set(molhiv.EPOCH_FIELDS) for row in epoch_rows)
+        assert all(row["variant"] == variant for row in epoch_rows)
+        assert rows[0]["protocol"] == "convergence_pilot_v2"
+        assert rows[0]["configuration_selection_source"] == "validation_curve_audit_v1"
+        assert rows[0]["test_used_for_configuration_selection"] is False
+        assert rows[0]["epoch_budget_previous"] == 30
+        assert rows[0]["epoch_budget_current"] == 3
+        assert rows[0]["epoch_budget_change_reason"] == "validation_curve_boundary_and_logging_gap"
+
+
+def test_checkpoint_best_last_resume_and_incompatible_config_rejected():
+    with tempfile.TemporaryDirectory() as tmp:
+        save_dir = Path(tmp)
+        rows, epoch_rows, _ = _run_training_with_validation_sequence(
+            [0.60, 0.70, 0.65],
+            variant="base",
+            convergence_protocol="convergence_pilot_v2",
+            save_dir=save_dir,
+            checkpoint_every=1,
+        )
+        ckpt_dir = molhiv.checkpoint_dir(save_dir, "base", 0)
+        best = ckpt_dir / "best.pt"
+        last = ckpt_dir / "last.pt"
+        state = ckpt_dir / "state.json"
+        assert best.exists()
+        assert last.exists()
+        assert state.exists()
+        payload = molhiv.load_training_checkpoint(best, variant="base", seed=0, protocol="convergence_pilot_v2", config_hash=rows[0]["config_hash"])
+        assert payload["best_epoch"] == 2
+        assert "optimizer_state_dict" in payload
+        assert "python_random_state" in payload
+        try:
+            molhiv.load_training_checkpoint(best, variant="full_cem_bfs_cc", seed=0, protocol="convergence_pilot_v2", config_hash=rows[0]["config_hash"])
+        except RuntimeError as exc:
+            assert "Incompatible checkpoint" in str(exc)
+        else:
+            raise AssertionError("Expected incompatible checkpoint to be rejected")
+        resumed_rows, resumed_epoch_rows, resumed_calls = _run_training_with_validation_sequence(
+            [0.99],
+            variant="base",
+            convergence_protocol="convergence_pilot_v2",
+            save_dir=save_dir,
+            resume=True,
+            checkpoint_every=1,
+        )
+        assert resumed_epoch_rows == []
+        assert resumed_rows[0]["test_evaluations"] == 1
+        assert resumed_calls[-1][0] == "test"
+
+
+def test_cache_provenance_fields_for_structural_and_control_rows():
+    with tempfile.TemporaryDirectory() as tmp:
+        full_rows, _, _ = _run_training_with_validation_sequence(
+            [0.60],
+            variant="full_cem_bfs_cc",
+            convergence_protocol="convergence_pilot_v2",
+            save_dir=Path(tmp),
+        )
+        control_rows, _, _ = _run_training_with_validation_sequence(
+            [0.60],
+            variant="parameter_matched_base",
+            convergence_protocol="convergence_pilot_v2",
+            save_dir=Path(tmp) / "control",
+        )
+    full = full_rows[0]
+    assert full["cache_created_git_commit"] == "e6548ee"
+    assert full["cache_validated_by_git_commit"]
+    assert full["provenance_warning"] == "precommit_cache_build"
+    assert full["cache_provenance_status"] == "validated_v2_with_warning"
+    control = control_rows[0]
+    assert control["cache_state"] == "none"
+    assert control["structural_config_hash"] == ""
+    assert control["cache_manifest_path"] == ""
+    assert control["cache_provenance_status"] == "not_applicable"
+
+
 def test_result_rows_record_smoke_subset_label_counts():
     for field in (
         "smoke_train_positive",
@@ -731,8 +845,14 @@ def test_run_rows_contain_edge_preservation_and_wall_time_metadata():
         "cache_manifest_path",
         "source_graph_digest_validation",
         "cache_provenance_status",
+        "cache_created_git_commit",
+        "cache_validated_by_git_commit",
+        "provenance_warning",
         "configuration_selection_source",
         "test_used_for_configuration_selection",
+        "epoch_budget_previous",
+        "epoch_budget_current",
+        "epoch_budget_change_reason",
     ):
         assert field in molhiv.RUN_FIELDS
 
@@ -748,12 +868,15 @@ def test_learning_curve_rows_contain_required_epoch_metadata():
         "epoch",
         "train_loss",
         "valid_rocauc",
+        "learning_rate",
+        "best_valid_so_far",
         "is_best_epoch",
         "validation_improved",
-        "learning_rate",
         "epoch_train_time_sec",
         "epoch_valid_time_sec",
         "checkpoint_saved",
+        "early_stop_counter",
+        "early_stop_triggered",
         "run_status",
         "error",
     ):
@@ -844,7 +967,7 @@ def test_non_structural_variants_report_no_cache_state():
             assert meta["cache_hit"] == 0
             assert meta["cache_miss"] == 0
             assert meta["cold_preprocess_time_sec"] == 0.0
-            assert meta["cache_provenance_status"] == "no_structural_cache_for_control"
+            assert meta["cache_provenance_status"] == "not_applicable"
             assert meta["cache_manifest_path"] == ""
 
 
@@ -960,6 +1083,7 @@ def test_cost_manifest_entries_cover_planned_convergence_modes():
     entries = molhiv.planned_cost_manifest_entries()
     modes = {entry["mode"] for entry in entries}
     assert "convergence-core-seeds012" in modes
+    assert "convergence-core-v2-seeds012" in modes
     assert "convergence-components-seeds012" in modes
     core = next(entry for entry in entries if entry["mode"] == "convergence-core-seeds012")
     assert core["variants"] == "base|parameter_matched_base|full_cem_bfs_cc"
@@ -968,6 +1092,12 @@ def test_cost_manifest_entries_cover_planned_convergence_modes():
     assert core["patience"] == 10
     assert core["num_runs"] == 9
     assert core["status"] == "planned_not_run"
+    v2 = next(entry for entry in entries if entry["mode"] == "convergence-core-v2-seeds012")
+    assert v2["variants"] == "base|parameter_matched_base|full_cem_bfs_cc"
+    assert v2["seeds"] == "0|1|2"
+    assert v2["epochs"] == 50
+    assert v2["patience"] == 10
+    assert v2["num_runs"] == 9
 
 
 def test_integration_smoke_rows_are_excluded_from_final_summary():
@@ -1014,6 +1144,7 @@ def test_protocol_summary_boundaries_are_explicit():
     integration = _summary_row("integration_smoke", smoke_only=True, integration_smoke=True, exclude_from_final_summary=True)
     pilot = _summary_row("official_ogb_split", pilot_only=True, exclude_from_final_summary=True)
     convergence = _summary_row("convergence_pilot", pilot_only=True, exclude_from_final_summary=True)
+    convergence_v2 = _summary_row("convergence_pilot_v2", pilot_only=True, exclude_from_final_summary=True)
     legacy = _summary_row("official_ogb_split", track="legacy_reproduction", legacy_fidelity="partial")
     final = _summary_row("official_ogb_split", seed=1, pilot_only=False, exclude_from_final_summary=False)
     assert summarize_rows([smoke], "smoke")
@@ -1024,6 +1155,9 @@ def test_protocol_summary_boundaries_are_explicit():
     assert summarize_rows([pilot], "final") == []
     assert summarize_rows([convergence], "convergence_pilot")
     assert summarize_rows([convergence], "pilot") == []
+    assert summarize_rows([convergence_v2], "convergence_pilot")
+    assert summarize_rows([convergence_v2], "pilot") == []
+    assert summarize_rows([convergence_v2], "final") == []
     assert summarize_rows([legacy], "legacy")
     assert summarize_rows([legacy], "pilot") == []
     assert summarize_rows([final], "final")
@@ -1094,6 +1228,7 @@ def test_gpu_script_supports_cache_precompute_and_convergence_modes():
     assert "precompute-pilot-caches)" in text
     assert "rebuild-pilot-caches-v2)" in text
     assert "convergence-core-seeds012)" in text
+    assert "convergence-core-v2-seeds012)" in text
     assert "convergence-components-seeds012)" in text
     assert "--precompute_cache_only" in text
     assert "--force_rebuild_cache" in text
@@ -1109,7 +1244,9 @@ def test_gpu_script_supports_cache_precompute_and_convergence_modes():
     assert "ccfeat_binary_count pathmask_bfs full_cem_bfs_cc" in rebuild_section
     core_section = text.split("convergence-core-seeds012)", 1)[1].split("convergence-components-seeds012)", 1)[0]
     component_section = text.split("convergence-components-seeds012)", 1)[1].split("pilot-seeds012)", 1)[0]
+    v2_section = text.split("convergence-core-v2-seeds012)", 1)[1].split("convergence-components-seeds012)", 1)[0]
     assert "base parameter_matched_base full_cem_bfs_cc" in core_section
+    assert "base parameter_matched_base full_cem_bfs_cc" in v2_section
     assert "base ccfeat_binary_count pathmask_bfs full_cem_bfs_cc" in component_section
     for section in (core_section, component_section):
         assert "--seeds 0 1 2" in section
@@ -1121,6 +1258,12 @@ def test_gpu_script_supports_cache_precompute_and_convergence_modes():
         assert "--cache_root /data3/qhu/CSGNN/cache/molhiv" in section
         assert "--device cuda" in section
         assert "--limit_graphs" not in section
+    assert "--epochs 50" in v2_section
+    assert "--early_stopping_patience 10" in v2_section
+    assert "--checkpoint_every 1" in v2_section
+    assert "--convergence_protocol convergence_pilot_v2" in v2_section
+    assert "--save_dir /data3/qhu/CSGNN/results/molhiv/convergence_core_v2" in v2_section
+    assert "--log_dir /data3/qhu/CSGNN/logs/molhiv/convergence_core_v2" in v2_section
 
 
 def test_data_pilot_writes_all_expected_stats():

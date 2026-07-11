@@ -7,6 +7,7 @@ import json
 import math
 import os
 import platform
+import random
 import statistics
 import sys
 import time
@@ -47,6 +48,7 @@ RUN_FIELDS = [
     "cache_state", "cold_preprocess_time_sec", "warm_artifact_load_time_sec",
     "cache_schema_version", "preprocessing_version", "structural_config_hash",
     "cache_manifest_path", "source_graph_digest_validation", "cache_provenance_status",
+    "cache_created_git_commit", "cache_validated_by_git_commit", "provenance_warning",
     "peak_gpu_mem_mb", "peak_cpu_mem_mb", "cache_hit", "cache_miss",
     "edge_index_preserved", "edge_attr_preserved",
     "device", "git_commit", "config_hash", "run_status", "error",
@@ -54,6 +56,7 @@ RUN_FIELDS = [
     "environment_abi_status", "environment_preflight_passed",
     "smoke_only", "integration_smoke", "exclude_from_final_summary", "limit_graphs", "legacy_fidelity",
     "pilot_only", "configuration_selection_source", "test_used_for_configuration_selection",
+    "epoch_budget_previous", "epoch_budget_current", "epoch_budget_change_reason",
     "target_num_params", "actual_num_params", "absolute_param_difference",
     "parameter_difference_pct", "parameter_match_status",
     "smoke_subset_seed", "smoke_subset_class_aware",
@@ -73,9 +76,11 @@ SUMMARY_FIELDS = [
 
 EPOCH_FIELDS = [
     "track", "dataset", "protocol", "backbone", "variant", "seed", "epoch",
-    "train_loss", "valid_rocauc", "is_best_epoch", "validation_improved",
-    "learning_rate", "epoch_train_time_sec", "epoch_valid_time_sec",
-    "checkpoint_saved", "run_status", "error", "config_hash",
+    "train_loss", "valid_rocauc", "learning_rate",
+    "validation_improved", "is_best_epoch", "best_valid_so_far",
+    "epoch_train_time_sec", "epoch_valid_time_sec",
+    "checkpoint_saved", "early_stop_counter", "early_stop_triggered",
+    "run_status", "error", "config_hash",
 ]
 
 CACHE_PRECOMPUTE_FIELDS = [
@@ -128,6 +133,21 @@ def stable_hash(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()[:16]
 
 
+def training_config_hash(args: argparse.Namespace) -> str:
+    ignored = {
+        "resume",
+        "skip_completed",
+        "checkpoint_every",
+        "save_dir",
+        "log_dir",
+        "progress_every",
+        "max_wall_minutes",
+        "environment_meta",
+    }
+    payload = {key: value for key, value in vars(args).items() if key not in ignored}
+    return stable_hash(payload)
+
+
 def write_csv(path: Path, fieldnames: list[str], rows: Iterable[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".partial")
@@ -175,6 +195,27 @@ def read_csv(path: Path) -> list[dict]:
         return list(csv.DictReader(handle))
 
 
+def merge_epoch_rows(path: Path, rows: list[dict]) -> None:
+    if not rows:
+        return
+    key_fields = ("track", "protocol", "variant", "seed", "epoch", "config_hash")
+    existing = read_csv(path)
+    merged = {tuple(str(row.get(field, "")) for field in key_fields): row for row in existing}
+    for row in rows:
+        merged[tuple(str(row.get(field, "")) for field in key_fields)] = row
+
+    def sort_key(row: dict) -> tuple:
+        return (
+            row.get("track", ""),
+            row.get("protocol", ""),
+            row.get("variant", ""),
+            int(row.get("seed", 0) or 0),
+            int(row.get("epoch", 0) or 0),
+        )
+
+    write_csv(path, EPOCH_FIELDS, sorted(merged.values(), key=sort_key))
+
+
 def unique_path(path: Path, resume: bool = False, skip_completed: bool = False) -> Path:
     if resume or skip_completed or not path.exists():
         return path
@@ -206,6 +247,133 @@ def atomic_torch_save(path: Path, payload: dict) -> None:
     finally:
         os.close(fd)
     tmp.replace(path)
+
+
+def cuda_rng_state() -> list[torch.Tensor]:
+    if not torch.cuda.is_available():
+        return []
+    return torch.cuda.get_rng_state_all()
+
+
+def restore_cuda_rng_state(state: list[torch.Tensor]) -> None:
+    if state and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state)
+
+
+def checkpoint_dir(save_dir: str | Path, variant: str, seed: int) -> Path:
+    return Path(save_dir) / "checkpoints" / variant / f"seed_{seed}"
+
+
+def checkpoint_metadata(
+    *,
+    variant: str,
+    seed: int,
+    epoch: int,
+    best_epoch: int,
+    best_valid: float,
+    early_stop_counter: int,
+    config_hash: str,
+    git_commit_value: str,
+    protocol: str,
+    path_radius: int,
+    cycle_radius: int,
+    cache_schema_version: int,
+    preprocessing_version: str,
+    structural_config_hash: str,
+) -> dict[str, Any]:
+    return {
+        "variant": variant,
+        "seed": int(seed),
+        "epoch": int(epoch),
+        "best_epoch": int(best_epoch),
+        "best_valid": float(best_valid),
+        "early_stop_counter": int(early_stop_counter),
+        "config_hash": config_hash,
+        "git_commit": git_commit_value,
+        "protocol": protocol,
+        "K": int(path_radius),
+        "R": int(cycle_radius),
+        "cache_schema_version": cache_schema_version,
+        "preprocessing_version": preprocessing_version,
+        "structural_config_hash": structural_config_hash,
+    }
+
+
+def save_training_checkpoint(
+    path: Path,
+    *,
+    model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    metadata: dict[str, Any],
+) -> None:
+    payload = {
+        **metadata,
+        "model_state_dict": {key: value.detach().cpu().clone() for key, value in model.state_dict().items()},
+        "optimizer_state_dict": optimizer.state_dict(),
+        "scheduler_state_dict": None,
+        "python_random_state": random.getstate(),
+        "numpy_random_state": np.random.get_state(),
+        "torch_cpu_rng_state": torch.get_rng_state(),
+        "torch_cuda_rng_state": cuda_rng_state(),
+    }
+    atomic_torch_save(path, payload)
+    state = dict(metadata)
+    state["checkpoint_path"] = str(path)
+    atomic_write_json(path.parent / "state.json", state)
+
+
+def load_training_checkpoint(path: Path, *, variant: str, seed: int, protocol: str, config_hash: str) -> dict[str, Any]:
+    payload = torch.load(path, map_location="cpu", weights_only=False)
+    expected = {
+        "variant": variant,
+        "seed": int(seed),
+        "protocol": protocol,
+        "config_hash": config_hash,
+    }
+    for key, value in expected.items():
+        if payload.get(key) != value:
+            raise RuntimeError(f"Incompatible checkpoint {path}: {key}={payload.get(key)!r} expected {value!r}")
+    return payload
+
+
+def restore_training_rng(payload: dict[str, Any]) -> None:
+    random.setstate(payload["python_random_state"])
+    np.random.set_state(payload["numpy_random_state"])
+    torch.set_rng_state(payload["torch_cpu_rng_state"])
+    restore_cuda_rng_state(payload.get("torch_cuda_rng_state", []))
+
+
+def cache_provenance_fields(prep_meta: dict[str, Any], *, commit: str, structural: bool) -> dict[str, Any]:
+    if not structural:
+        return {
+            "cache_created_git_commit": "",
+            "cache_validated_by_git_commit": "",
+            "provenance_warning": "",
+            "cache_provenance_status": "not_applicable",
+        }
+    created = str(prep_meta.get("created_git_commit", ""))
+    warning = "precommit_cache_build" if created and created != commit else ""
+    status = "validated_v2_with_warning" if warning else prep_meta.get("cache_provenance_status", "")
+    return {
+        "cache_created_git_commit": created,
+        "cache_validated_by_git_commit": commit,
+        "provenance_warning": warning,
+        "cache_provenance_status": status,
+    }
+
+
+def epoch_budget_fields(args: argparse.Namespace, protocol: str) -> dict[str, Any]:
+    if protocol == "convergence_pilot_v2":
+        return {
+            "epoch_budget_previous": 30,
+            "epoch_budget_current": args.epochs,
+            "epoch_budget_change_reason": "validation_curve_boundary_and_logging_gap",
+        }
+    return {
+        "epoch_budget_previous": "",
+        "epoch_budget_current": "",
+        "epoch_budget_change_reason": "",
+    }
 
 
 def tensor_digest(tensor: torch.Tensor | None) -> str:
@@ -1075,7 +1243,7 @@ def prepare_dataset(
                 "cold_preprocess_time_sec": 0.0,
                 "warm_artifact_load_time_sec": 0.0,
                 "structural_cache_root": "",
-                "cache_provenance_status": "no_structural_cache_for_control",
+                "cache_provenance_status": "not_applicable",
             }
         rows = []
         stats = Counter()
@@ -1106,7 +1274,7 @@ def prepare_dataset(
         meta_out["structural_config_hash"] = ""
         meta_out["cache_manifest_path"] = ""
         meta_out["source_graph_digest_validation"] = ""
-        meta_out["cache_provenance_status"] = "no_structural_cache_for_control"
+        meta_out["cache_provenance_status"] = "not_applicable"
         return rows, meta_out
 
     config = canonical_structural_cache_config(
@@ -1411,7 +1579,7 @@ def protocol_name(args: argparse.Namespace) -> str:
     if args.integration_smoke:
         return "integration_smoke"
     if args.convergence_pilot:
-        return "convergence_pilot"
+        return getattr(args, "convergence_protocol", "") or "convergence_pilot"
     return "official_ogb_split"
 
 
@@ -1479,7 +1647,11 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
     rows = []
     epoch_rows = []
     commit = git_commit()
-    cfg_hash = stable_hash(vars(args))
+    cfg_hash = training_config_hash(args)
+    structural_variant = variant_uses_structural_cache(args.variant)
+    cache_fields = cache_provenance_fields(prep_meta, commit=commit, structural=structural_variant)
+    budget_fields = epoch_budget_fields(args, protocol)
+    effective_cache_status = cache_fields["cache_provenance_status"]
     for seed in args.seeds:
         set_seed(seed)
         train_loader = DataLoader(split_data["train"], batch_size=args.batch_size, shuffle=True)
@@ -1505,7 +1677,23 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
         test_evaluations = 0
         bad_epochs = 0
         seed_epoch_rows = []
-        for epoch in range(1, args.epochs + 1):
+        ckpt_dir = checkpoint_dir(getattr(args, "save_dir", REPO_ROOT / "tmp" / "molhiv_checkpoints"), args.variant, seed)
+        best_path = ckpt_dir / "best.pt"
+        last_path = ckpt_dir / "last.pt"
+        start_epoch = 1
+        if getattr(args, "resume", False) and last_path.exists():
+            payload = load_training_checkpoint(last_path, variant=args.variant, seed=seed, protocol=protocol, config_hash=cfg_hash)
+            model.load_state_dict(payload["model_state_dict"])
+            optimizer.load_state_dict(payload["optimizer_state_dict"])
+            restore_training_rng(payload)
+            start_epoch = int(payload["epoch"]) + 1
+            best_epoch = int(payload["best_epoch"])
+            best_valid = float(payload["best_valid"])
+            bad_epochs = int(payload["early_stop_counter"])
+            if best_path.exists():
+                best_payload = load_training_checkpoint(best_path, variant=args.variant, seed=seed, protocol=protocol, config_hash=cfg_hash)
+                best_state = best_payload["model_state_dict"]
+        for epoch in range(start_epoch, args.epochs + 1):
             t0 = time.perf_counter()
             train_loss = train_one_epoch(model, train_loader, optimizer, device)
             epoch_train_time = time.perf_counter() - t0
@@ -1525,6 +1713,29 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
                 bad_epochs = 0
             else:
                 bad_epochs += 1
+            early_stop_triggered = bool(args.early_stopping_patience and bad_epochs >= args.early_stopping_patience)
+            checkpoint_every = int(getattr(args, "checkpoint_every", 0))
+            checkpoint_saved = improved or (checkpoint_every > 0 and epoch % checkpoint_every == 0) or early_stop_triggered
+            metadata = checkpoint_metadata(
+                variant=args.variant,
+                seed=seed,
+                epoch=epoch,
+                best_epoch=best_epoch,
+                best_valid=best_valid,
+                early_stop_counter=bad_epochs,
+                config_hash=cfg_hash,
+                git_commit_value=commit,
+                protocol=protocol,
+                path_radius=args.path_radius,
+                cycle_radius=args.cycle_radius,
+                cache_schema_version=prep_meta.get("cache_schema_version", ""),
+                preprocessing_version=prep_meta.get("preprocessing_version", ""),
+                structural_config_hash=prep_meta.get("structural_config_hash", ""),
+            )
+            if improved:
+                save_training_checkpoint(best_path, model=model, optimizer=optimizer, metadata=metadata)
+            if checkpoint_saved:
+                save_training_checkpoint(last_path, model=model, optimizer=optimizer, metadata=metadata)
             seed_epoch_rows.append({
                 "track": args.track,
                 "dataset": "ogbg-molhiv",
@@ -1535,21 +1746,27 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
                 "epoch": epoch,
                 "train_loss": train_loss,
                 "valid_rocauc": valid,
-                "is_best_epoch": False,
-                "validation_improved": improved,
                 "learning_rate": optimizer.param_groups[0]["lr"],
+                "validation_improved": improved,
+                "is_best_epoch": False,
+                "best_valid_so_far": best_valid,
                 "epoch_train_time_sec": f"{epoch_train_time:.6f}",
                 "epoch_valid_time_sec": f"{epoch_valid_time:.6f}",
-                "checkpoint_saved": improved,
+                "checkpoint_saved": checkpoint_saved,
+                "early_stop_counter": bad_epochs,
+                "early_stop_triggered": early_stop_triggered,
                 "run_status": "ok" if valid_eval["metric_status"] == "ok" else valid_eval["metric_status"],
                 "error": "",
                 "config_hash": cfg_hash,
             })
-            if args.early_stopping_patience and bad_epochs >= args.early_stopping_patience:
+            if early_stop_triggered:
                 break
         for epoch_row in seed_epoch_rows:
             epoch_row["is_best_epoch"] = int(epoch_row["epoch"]) == int(best_epoch)
         epoch_rows.extend(seed_epoch_rows)
+        if best_state is None and best_path.exists():
+            best_payload = load_training_checkpoint(best_path, variant=args.variant, seed=seed, protocol=protocol, config_hash=cfg_hash)
+            best_state = best_payload["model_state_dict"]
         if best_state is not None:
             model.load_state_dict(best_state)
         e0 = time.perf_counter()
@@ -1625,7 +1842,10 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "structural_config_hash": prep_meta.get("structural_config_hash", ""),
             "cache_manifest_path": prep_meta.get("cache_manifest_path", ""),
             "source_graph_digest_validation": prep_meta.get("source_graph_digest_validation", ""),
-            "cache_provenance_status": prep_meta.get("cache_provenance_status", ""),
+            "cache_provenance_status": effective_cache_status,
+            "cache_created_git_commit": cache_fields["cache_created_git_commit"],
+            "cache_validated_by_git_commit": cache_fields["cache_validated_by_git_commit"],
+            "provenance_warning": cache_fields["provenance_warning"],
             "peak_gpu_mem_mb": f"{peak_gpu_mem_mb(device):.3f}",
             "peak_cpu_mem_mb": "",
             "cache_hit": prep_meta.get("cache_hit", 0),
@@ -1644,8 +1864,9 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "limit_graphs": args.limit_graphs or "",
             "legacy_fidelity": "partial" if args.track == "legacy_reproduction" else "",
             "pilot_only": bool(args.convergence_pilot or is_pilot_run(args)),
-            "configuration_selection_source": "predefined_or_validation",
+            "configuration_selection_source": "validation_curve_audit_v1" if protocol == "convergence_pilot_v2" else "predefined_or_validation",
             "test_used_for_configuration_selection": False,
+            **budget_fields,
             **param_meta,
             **split_meta,
         })
@@ -1666,7 +1887,7 @@ def row_belongs_to_summary(row: dict, summary_scope: str) -> bool:
     if summary_scope == "integration":
         return protocol == "integration_smoke" and truthy(row.get("integration_smoke", False))
     if summary_scope == "convergence_pilot":
-        return protocol == "convergence_pilot" and truthy(row.get("pilot_only", False))
+        return protocol in {"convergence_pilot", "convergence_pilot_v2"} and truthy(row.get("pilot_only", False))
     if summary_scope == "legacy":
         return track == "legacy_reproduction" and row.get("legacy_fidelity") == "partial"
     if summary_scope == "final":
@@ -1916,6 +2137,7 @@ def write_cost_manifest(args: argparse.Namespace, rows: list[dict]) -> None:
 def planned_cost_manifest_entries(path_radius: int = 3, cycle_radius: int = 6) -> list[dict]:
     modes = [
         ("convergence-core-seeds012", ["base", "parameter_matched_base", "full_cem_bfs_cc"], [0, 1, 2], 30, 10, "warm structural cache expected for full_cem_bfs_cc after precompute-pilot-caches"),
+        ("convergence-core-v2-seeds012", ["base", "parameter_matched_base", "full_cem_bfs_cc"], [0, 1, 2], 50, 10, "warm V2 structural cache expected for full_cem_bfs_cc; validation-curve audit selected longer budget"),
         ("convergence-components-seeds012", ["base", "ccfeat_binary_count", "pathmask_bfs", "full_cem_bfs_cc"], [0, 1, 2], 30, 10, "warm structural cache expected for structural variants after precompute-pilot-caches"),
     ]
     entries = []
@@ -2008,6 +2230,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--smoke_test_size", type=int, default=32)
     parser.add_argument("--integration_smoke", action="store_true")
     parser.add_argument("--convergence_pilot", action="store_true")
+    parser.add_argument("--convergence_protocol", default="")
     parser.add_argument("--final_run", action="store_true")
     parser.add_argument("--early_stopping_patience", type=int, default=0)
     parser.add_argument("--dry_run", action="store_true")
@@ -2068,7 +2291,7 @@ def main() -> int:
         write_csv(summary_path, SUMMARY_FIELDS, summarize_rows(merged, summary_scope_for_args(args)))
         if epoch_rows:
             epoch_path = learning_curve_path(args, runs_path)
-            write_csv(epoch_path, EPOCH_FIELDS, epoch_rows)
+            merge_epoch_rows(epoch_path, epoch_rows)
         write_cost_manifest(args, rows)
         print(f"runs={runs_path}")
         print(f"summary={summary_path}")
