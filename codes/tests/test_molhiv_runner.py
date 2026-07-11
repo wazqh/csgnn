@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-import inspect
+import math
 import subprocess
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,12 +13,19 @@ from torch_geometric.data import Data
 import experiments.run_molhiv as molhiv
 from experiments.run_molhiv import (
     build_class_aware_smoke_split,
+    paired_delta_ci,
+    ci95_interval,
+    choose_neutral_adapter_width,
     ensure_rocauc_defined,
     evaluator_rocauc,
     graph_to_nx,
     label_stats_for_indices,
     mask_nan_labels,
     prepare_graph,
+    MolHIVGINE,
+    MOLHIV_NUM_GRAPHS,
+    count_parameters,
+    neutral_adapter_num_params,
     rocauc_precondition,
     split_indices,
     stable_hash,
@@ -128,6 +136,49 @@ def test_parameter_matched_base_has_no_structural_data():
     meta = variant_metadata("parameter_matched_base")
     assert not meta["use_pathmask"]
     assert not meta["use_ccfeat"]
+
+
+def test_parameter_matched_base_is_within_two_percent_of_full_cem():
+    full = MolHIVGINE(variant="full_cem_bfs_cc", hidden_dim=64, num_layers=3, dropout=0.0, path_radius=3, cc_dim=8)
+    matched = MolHIVGINE(variant="parameter_matched_base", hidden_dim=64, num_layers=3, dropout=0.0, path_radius=3, cc_dim=0)
+    full_params = count_parameters(full)
+    matched_params = count_parameters(matched)
+    assert abs(matched_params - full_params) / full_params <= 0.02
+    assert molhiv.parameter_match_metadata(matched, "parameter_matched_base")["parameter_match_status"] in {"exact", "within_1pct", "within_2pct"}
+
+
+def test_parameter_matched_adapter_width_is_chosen_by_parameter_count():
+    width = choose_neutral_adapter_width(64)
+    assert width == 70
+    assert abs(neutral_adapter_num_params(64, width) - 9091) <= abs(neutral_adapter_num_params(64, width - 1) - 9091)
+    assert abs(neutral_adapter_num_params(64, width) - 9091) <= abs(neutral_adapter_num_params(64, width + 1) - 9091)
+
+
+def test_parameter_matched_base_parameters_participate_in_backward():
+    from torch_geometric.loader import DataLoader
+
+    data = _mol_graph()
+    batch = next(iter(DataLoader([data], batch_size=1)))
+    model = MolHIVGINE(variant="parameter_matched_base", hidden_dim=64, num_layers=3, dropout=0.0, path_radius=3, cc_dim=0)
+    out = model(batch)
+    out.sum().backward()
+    grads = [param.grad for name, param in model.named_parameters() if name.startswith("parameter_matched")]
+    assert grads
+    assert all(grad is not None for grad in grads)
+
+
+def test_parameter_matched_base_output_shape_matches_base_and_preserves_edges():
+    from torch_geometric.loader import DataLoader
+
+    data = _mol_graph()
+    original_edge_index = data.edge_index.clone()
+    original_edge_attr = data.edge_attr.clone()
+    batch = next(iter(DataLoader([data], batch_size=1)))
+    base = MolHIVGINE(variant="base", hidden_dim=64, num_layers=3, dropout=0.0, path_radius=3, cc_dim=0)
+    matched = MolHIVGINE(variant="parameter_matched_base", hidden_dim=64, num_layers=3, dropout=0.0, path_radius=3, cc_dim=0)
+    assert base(batch).shape == matched(batch).shape
+    assert torch.equal(batch.edge_index.cpu(), original_edge_index)
+    assert torch.equal(batch.edge_attr.cpu(), original_edge_attr)
 
 
 def test_config_hash_distinguishes_all_variants():
@@ -294,27 +345,141 @@ def test_smoke_protocol_never_fabricates_rocauc_half():
     assert stats.get("value") != 0.5
 
 
-def test_test_evaluator_is_called_exactly_once_after_training():
-    source = inspect.getsource(molhiv.run_training)
-    assert '"test_evaluations": test_evaluations' in source
-    assert "test_evaluations += 1" in source
+def _run_training_with_validation_sequence(valid_values: list[float]):
+    class TinyDataset:
+        data = SimpleNamespace(y=torch.tensor([[0.0], [1.0], [0.0], [1.0], [0.0], [1.0]]))
+
+        def __getitem__(self, idx):
+            data = _mol_graph()
+            data.graph_id = int(idx)
+            data.y = torch.tensor([[float(idx % 2)]])
+            return data
+
+    class TinyModel(torch.nn.Module):
+        def __init__(self, **kwargs):
+            super().__init__()
+            self.marker = torch.nn.Parameter(torch.tensor([0.0]))
+
+        def forward(self, batch):
+            return self.marker.expand(batch.y.size(0), 1)
+
+    split = {
+        "train": torch.tensor([0, 1], dtype=torch.long),
+        "valid": torch.tensor([2, 3], dtype=torch.long),
+        "test": torch.tensor([4, 5], dtype=torch.long),
+    }
+    calls = []
+    finite_values = [value for value in valid_values if not math.isnan(float(value))]
+    state = {"epoch": 0, "valid_values": list(valid_values), "best_valid": max(finite_values) if finite_values else float("nan")}
+
+    def fake_load_dataset(_root):
+        return TinyDataset(), split, object()
+
+    def fake_prepare_dataset(dataset, indices, **kwargs):
+        return [dataset[idx] for idx in indices], {
+            "cache_state": "none",
+            "cache_hit": 0,
+            "cache_miss": 0,
+            "edge_index_preserved": True,
+            "edge_attr_preserved": True,
+        }
+
+    def fake_train_one_epoch(model, loader, optimizer, device):
+        state["epoch"] += 1
+        with torch.no_grad():
+            model.marker.fill_(float(state["epoch"]))
+        return float(state["epoch"])
+
+    def fake_evaluate(model, loader, evaluator, device, *, split_name, protocol):
+        calls.append((split_name, float(model.marker.item())))
+        if split_name == "valid" and state["valid_values"]:
+            return {"value": state["valid_values"].pop(0), "metric_status": "ok"}
+        if split_name == "valid":
+            return {"value": state["best_valid"], "metric_status": "ok"}
+        if split_name == "test":
+            return {"value": 0.99, "metric_status": "ok"}
+        raise AssertionError(split_name)
+
+    originals = (
+        molhiv.load_dataset,
+        molhiv.prepare_dataset,
+        molhiv.MolHIVGINE,
+        molhiv.train_one_epoch,
+        molhiv.evaluate,
+    )
+    try:
+        molhiv.load_dataset = fake_load_dataset
+        molhiv.prepare_dataset = fake_prepare_dataset
+        molhiv.MolHIVGINE = TinyModel
+        molhiv.train_one_epoch = fake_train_one_epoch
+        molhiv.evaluate = fake_evaluate
+        args = SimpleNamespace(
+            track="unified_cem",
+            variant="base",
+            backbone="GINE",
+            seeds=[0],
+            epochs=3,
+            batch_size=2,
+            hidden_dim=64,
+            num_layers=3,
+            dropout=0.0,
+            lr=0.001,
+            weight_decay=0.0,
+            path_radius=3,
+            cycle_radius=6,
+            device="cpu",
+            data_root=str(ROOT / "tmp" / "tests" / "molhiv_fake_data"),
+            cache_dir=str(ROOT / "tmp" / "tests" / "molhiv_fake_cache"),
+            smoke=False,
+            integration_smoke=False,
+            convergence_pilot=False,
+            final_run=False,
+            early_stopping_patience=0,
+            limit_graphs=None,
+            smoke_subset_seed=0,
+            smoke_train_size=64,
+            smoke_valid_size=32,
+            smoke_test_size=32,
+            environment_meta={
+                "numpy_version": "test",
+                "rdkit_distribution": "test",
+                "rdkit_version": "test",
+                "ogb_version": "test",
+                "torch_version": "test",
+                "pyg_version": "test",
+                "environment_abi_status": "compatible",
+                "environment_preflight_passed": True,
+            },
+        )
+        rows, _, epoch_rows = molhiv.run_training(args)
+    finally:
+        (
+            molhiv.load_dataset,
+            molhiv.prepare_dataset,
+            molhiv.MolHIVGINE,
+            molhiv.train_one_epoch,
+            molhiv.evaluate,
+        ) = originals
+    return rows, epoch_rows, calls
 
 
-def test_test_evaluator_is_not_called_during_epoch_selection():
-    source = inspect.getsource(molhiv.run_training)
-    loop_body = source.split("for epoch in range", 1)[1].split("if best_state is not None", 1)[0]
-    assert 'split_name="test"' not in loop_body
+def test_validation_metric_behavior_selects_and_restores_best_checkpoint():
+    rows, epoch_rows, calls = _run_training_with_validation_sequence([0.60, 0.70, 0.65])
+    assert rows[0]["best_epoch"] == 2
+    assert rows[0]["valid_value"] == 0.70
+    assert rows[0]["test_value"] == 0.99
+    assert rows[0]["test_evaluations"] == 1
+    assert calls[:3] == [("valid", 1.0), ("valid", 2.0), ("valid", 3.0)]
+    assert calls[-1] == ("test", 2.0)
+    assert [row["is_best_epoch"] for row in epoch_rows] == [False, True, False]
 
 
-def test_validation_metric_selects_best_checkpoint():
-    source = inspect.getsource(molhiv.run_training)
-    assert "if not math.isnan(valid) and valid > best_valid" in source
-    assert "best_state =" in source
-
-
-def test_best_checkpoint_is_restored_before_final_test_evaluation():
-    source = inspect.getsource(molhiv.run_training)
-    assert source.index("model.load_state_dict(best_state)") < source.index('split_name="test"')
+def test_nan_validation_value_does_not_become_best_checkpoint():
+    rows, epoch_rows, calls = _run_training_with_validation_sequence([float("nan"), 0.61, 0.60])
+    assert rows[0]["best_epoch"] == 2
+    assert rows[0]["valid_value"] == 0.61
+    assert calls[-1] == ("test", 2.0)
+    assert [row["validation_improved"] for row in epoch_rows] == [False, True, False]
 
 
 def test_result_rows_record_smoke_subset_label_counts():
@@ -344,8 +509,88 @@ def test_run_rows_contain_environment_metadata():
 
 
 def test_run_rows_contain_edge_preservation_and_wall_time_metadata():
-    for field in ("edge_index_preserved", "edge_attr_preserved", "total_wall_time_sec"):
+    for field in (
+        "edge_index_preserved",
+        "edge_attr_preserved",
+        "total_wall_time_sec",
+        "cache_state",
+        "cold_preprocess_time_sec",
+        "warm_artifact_load_time_sec",
+        "configuration_selection_source",
+        "test_used_for_configuration_selection",
+    ):
         assert field in molhiv.RUN_FIELDS
+
+
+def test_learning_curve_rows_contain_required_epoch_metadata():
+    for field in (
+        "track",
+        "protocol",
+        "dataset",
+        "backbone",
+        "variant",
+        "seed",
+        "epoch",
+        "train_loss",
+        "valid_rocauc",
+        "is_best_epoch",
+        "validation_improved",
+        "learning_rate",
+        "epoch_train_time_sec",
+        "epoch_valid_time_sec",
+        "checkpoint_saved",
+        "run_status",
+        "error",
+    ):
+        assert field in molhiv.EPOCH_FIELDS
+
+
+def test_n3_ci_uses_student_t_and_small_sample_warning():
+    ci = ci95_interval([0.70, 0.71, 0.72])
+    assert ci["ci_method"] == "student_t"
+    assert ci["small_sample_warning"] is True
+    normal_half_width = 1.96 * ci["stderr"]
+    assert ci["ci95_high"] - 0.71 > normal_half_width
+    assert math.isclose((ci["ci95_high"] - 0.71) / ci["stderr"], 4.3026527299, rel_tol=1e-6)
+
+
+def test_n1_ci_is_undefined():
+    ci = ci95_interval([0.70])
+    assert ci["ci_method"] == "undefined_n_lt_2"
+    assert ci["mean"] == 0.70
+    assert ci["ci95_low"] == ""
+    assert ci["ci95_high"] == ""
+
+
+def test_n2_and_n5_ci_use_student_t_not_normal_label():
+    n2 = ci95_interval([0.70, 0.74])
+    n5 = ci95_interval([0.70, 0.71, 0.72, 0.73, 0.74])
+    assert n2["ci_method"] == "student_t"
+    assert n5["ci_method"] == "student_t"
+    assert n2["ci95_high"] - n2["mean"] > 1.96 * n2["stderr"]
+    assert n5["small_sample_warning"] is False
+
+
+def test_empty_ci_is_undefined():
+    ci = ci95_interval([])
+    assert ci["ci_method"] == "undefined_n_lt_2"
+    assert ci["mean"] == ""
+
+
+def test_paired_delta_ci_uses_matched_seed_rows_and_excludes_unmatched():
+    rows = [
+        {"variant": "base", "seed": 0, "test_value": 0.60},
+        {"variant": "base", "seed": 1, "test_value": 0.70},
+        {"variant": "base", "seed": 9, "test_value": 0.99},
+        {"variant": "full_cem_bfs_cc", "seed": 0, "test_value": 0.65},
+        {"variant": "full_cem_bfs_cc", "seed": 1, "test_value": 0.80},
+        {"variant": "full_cem_bfs_cc", "seed": 2, "test_value": 0.95},
+    ]
+    delta = paired_delta_ci(rows, "full_cem_bfs_cc", "base")
+    assert delta["matched_seeds"] == "0|1"
+    assert math.isclose(delta["mean_delta"], 0.075)
+    assert delta["ci_method"] == "student_t"
+    assert delta["delta_ci95_high"] != ""
 
 
 def test_prepare_dataset_reports_edge_preservation_booleans():
@@ -365,6 +610,149 @@ def test_prepare_dataset_reports_edge_preservation_booleans():
     assert meta["edge_attr_preserved"] is True
 
 
+def test_non_structural_variants_report_no_cache_state():
+    class FixtureDataset:
+        def __getitem__(self, idx):
+            return _mol_graph()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for variant in ("base", "parameter_matched_base"):
+            _, meta = molhiv.prepare_dataset(
+                FixtureDataset(),
+                [0, 1],
+                variant=variant,
+                path_radius=2,
+                cycle_radius=4,
+                cache_dir=tmp,
+            )
+            assert meta["cache_state"] == "none"
+            assert meta["cache_hit"] == 0
+            assert meta["cache_miss"] == 0
+            assert meta["cold_preprocess_time_sec"] == 0.0
+
+
+def test_structural_cache_reports_cold_then_warm_without_train_time():
+    class FixtureDataset:
+        def __getitem__(self, idx):
+            return _mol_graph()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _, cold = molhiv.prepare_dataset(
+            FixtureDataset(),
+            [0, 1],
+            variant="full_cem_bfs_cc",
+            path_radius=2,
+            cycle_radius=4,
+            cache_dir=tmp,
+        )
+        _, warm = molhiv.prepare_dataset(
+            FixtureDataset(),
+            [0, 1],
+            variant="full_cem_bfs_cc",
+            path_radius=2,
+            cycle_radius=4,
+            cache_dir=tmp,
+        )
+    assert cold["cache_state"] == "cold"
+    assert cold["cache_miss"] == 2
+    assert float(cold["cold_preprocess_time_sec"]) > 0.0
+    assert warm["cache_state"] == "warm"
+    assert warm["cache_hit"] == 2
+    assert float(warm["cold_preprocess_time_sec"]) == 0.0
+    assert float(warm["warm_artifact_load_time_sec"]) >= 0.0
+
+
+def test_precompute_cache_only_rejects_non_structural_controls():
+    args = SimpleNamespace(variant="base")
+    try:
+        molhiv.run_precompute_cache_only(args)
+    except ValueError as exc:
+        assert "structural variants" in str(exc)
+    else:
+        raise AssertionError("Expected base precompute to be rejected")
+    args.variant = "parameter_matched_base"
+    try:
+        molhiv.run_precompute_cache_only(args)
+    except ValueError as exc:
+        assert "structural variants" in str(exc)
+    else:
+        raise AssertionError("Expected parameter-matched precompute to be rejected")
+
+
+def test_precompute_cache_only_does_not_train_or_evaluate_and_reports_counts():
+    class FixtureDataset:
+        def __getitem__(self, idx):
+            return _mol_graph()
+
+    split = {"train": torch.tensor([0]), "valid": torch.tensor([1]), "test": torch.tensor([2])}
+    calls = {"prepare": 0}
+
+    def fake_load_dataset(_root):
+        class Evaluator:
+            def eval(self, payload):
+                raise AssertionError("precompute must not evaluate")
+
+        return FixtureDataset(), split, Evaluator()
+
+    def fake_prepare_dataset(dataset, indices, *, variant, path_radius, cycle_radius, cache_dir, smoke=False):
+        calls["prepare"] += 1
+        cache_path = Path(cache_dir) / "prepared" / variant / f"K{path_radius}_R{cycle_radius}"
+        cache_path.mkdir(parents=True, exist_ok=True)
+        for idx in indices:
+            (cache_path / f"graph_{idx}.pt").write_bytes(b"x")
+        return [], {
+            "cache_state": "cold",
+            "cache_hit": 0,
+            "cache_miss": len(indices),
+            "cold_preprocess_time_sec": 1.0,
+            "warm_artifact_load_time_sec": 0.0,
+            "edge_index_preserved": True,
+            "edge_attr_preserved": True,
+        }
+
+    originals = (molhiv.load_dataset, molhiv.prepare_dataset)
+    try:
+        molhiv.load_dataset = fake_load_dataset
+        molhiv.prepare_dataset = fake_prepare_dataset
+        with tempfile.TemporaryDirectory() as tmp:
+            args = SimpleNamespace(
+                variant="full_cem_bfs_cc",
+                data_root=tmp,
+                limit_graphs=None,
+                path_radius=3,
+                cycle_radius=6,
+                cache_dir=tmp,
+                save_dir=tmp,
+            )
+            report = molhiv.run_precompute_cache_only(args)
+            rows = read_csv(report)
+    finally:
+        molhiv.load_dataset, molhiv.prepare_dataset = originals
+    assert calls["prepare"] == 1
+    assert rows[0]["expected_cache_files"] == "3"
+    assert rows[0]["cache_files"] == "3"
+    assert rows[0]["cache_complete"] == "True"
+    assert rows[0]["run_status"] == "ok"
+
+
+def test_full_molhiv_precompute_expected_artifact_count_is_recorded():
+    assert MOLHIV_NUM_GRAPHS == 41127
+
+
+def test_cost_manifest_entries_cover_planned_convergence_modes():
+    entries = molhiv.planned_cost_manifest_entries()
+    modes = {entry["mode"] for entry in entries}
+    assert "convergence-core-seeds012" in modes
+    assert "convergence-components-seeds012" in modes
+    core = next(entry for entry in entries if entry["mode"] == "convergence-core-seeds012")
+    assert core["variants"] == "base|parameter_matched_base|full_cem_bfs_cc"
+    assert core["seeds"] == "0|1|2"
+    assert core["epochs"] == 30
+    assert core["patience"] == 10
+    assert core["num_runs"] == 9
+    assert core["status"] == "planned_not_run"
+
+
 def test_integration_smoke_rows_are_excluded_from_final_summary():
     rows = [{
         "track": "unified_cem",
@@ -380,6 +768,49 @@ def test_integration_smoke_rows_are_excluded_from_final_summary():
         "run_status": "ok",
     }]
     assert summarize_rows(rows) == []
+
+
+def _summary_row(protocol: str, **overrides) -> dict:
+    row = {
+        "track": "unified_cem",
+        "dataset": "ogbg-molhiv",
+        "protocol": protocol,
+        "backbone": "GINE",
+        "variant": "base",
+        "seed": 0,
+        "valid_value": 0.5,
+        "test_value": 0.5,
+        "smoke_only": False,
+        "integration_smoke": False,
+        "pilot_only": False,
+        "exclude_from_final_summary": False,
+        "path_radius_K": 3,
+        "cycle_radius_R": 6,
+        "run_status": "ok",
+    }
+    row.update(overrides)
+    return row
+
+
+def test_protocol_summary_boundaries_are_explicit():
+    smoke = _summary_row("smoke", smoke_only=True, exclude_from_final_summary=True)
+    integration = _summary_row("integration_smoke", smoke_only=True, integration_smoke=True, exclude_from_final_summary=True)
+    pilot = _summary_row("official_ogb_split", pilot_only=True, exclude_from_final_summary=True)
+    convergence = _summary_row("convergence_pilot", pilot_only=True, exclude_from_final_summary=True)
+    legacy = _summary_row("official_ogb_split", track="legacy_reproduction", legacy_fidelity="partial")
+    final = _summary_row("official_ogb_split", seed=1, pilot_only=False, exclude_from_final_summary=False)
+    assert summarize_rows([smoke], "smoke")
+    assert summarize_rows([smoke], "pilot") == []
+    assert summarize_rows([integration], "integration")
+    assert summarize_rows([integration], "pilot") == []
+    assert summarize_rows([pilot], "pilot")
+    assert summarize_rows([pilot], "final") == []
+    assert summarize_rows([convergence], "convergence_pilot")
+    assert summarize_rows([convergence], "pilot") == []
+    assert summarize_rows([legacy], "legacy")
+    assert summarize_rows([legacy], "pilot") == []
+    assert summarize_rows([final], "final")
+    assert summarize_rows([final], "pilot") == []
 
 
 def test_molhiv_runner_aborts_before_training_on_failed_preflight():
@@ -439,6 +870,32 @@ def test_gpu_script_supports_integration_modes():
     integration_section = text.split("integration-base)", 1)[1].split("pilot-seeds012)", 1)[0]
     assert "--integration_smoke" in integration_section
     assert "--limit_graphs" not in integration_section
+
+
+def test_gpu_script_supports_cache_precompute_and_convergence_modes():
+    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
+    assert "precompute-pilot-caches)" in text
+    assert "convergence-core-seeds012)" in text
+    assert "convergence-components-seeds012)" in text
+    assert "--precompute_cache_only" in text
+    assert "--convergence_pilot" in text
+    assert "--early_stopping_patience 10" in text
+    precompute_section = text.split("precompute-pilot-caches)", 1)[1].split("convergence-core-seeds012)", 1)[0]
+    assert "base" not in precompute_section
+    assert "parameter_matched_base" not in precompute_section
+    assert "ccfeat_binary_count pathmask_bfs full_cem_bfs_cc" in precompute_section
+    core_section = text.split("convergence-core-seeds012)", 1)[1].split("convergence-components-seeds012)", 1)[0]
+    component_section = text.split("convergence-components-seeds012)", 1)[1].split("pilot-seeds012)", 1)[0]
+    assert "base parameter_matched_base full_cem_bfs_cc" in core_section
+    assert "base ccfeat_binary_count pathmask_bfs full_cem_bfs_cc" in component_section
+    for section in (core_section, component_section):
+        assert "--seeds 0 1 2" in section
+        assert "--epochs 30" in section
+        assert "--early_stopping_patience 10" in section
+        assert "--path_radius 3" in section
+        assert "--cycle_radius 6" in section
+        assert "--device cuda" in section
+        assert "--limit_graphs" not in section
 
 
 def test_data_pilot_writes_all_expected_stats():

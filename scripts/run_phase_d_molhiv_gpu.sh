@@ -16,7 +16,7 @@ print(torch.version.cuda)
 print(torch.cuda.get_device_name(0))
 PY
 
-mkdir -p results/molhiv/smoke results/molhiv/integration results/molhiv/pilot_runs results/molhiv/legacy logs/molhiv cache/molhiv datasets/ogb
+mkdir -p results/molhiv/smoke results/molhiv/integration results/molhiv/pilot_runs results/molhiv/legacy results/molhiv/cache_precompute results/molhiv/convergence_core results/molhiv/convergence_components results/molhiv/learning_curves logs/molhiv logs/molhiv/cache_precompute logs/molhiv/convergence_core logs/molhiv/convergence_components cache/molhiv datasets/ogb
 
 python codes/scripts/check_molecular_environment.py \
   --strict \
@@ -74,6 +74,21 @@ case "${1:-}" in
     echo "Running MolHIV integration smoke: full official split, variant=full_cem_bfs_cc, seed=0, epochs=1"
     python codes/experiments/run_molhiv.py --track unified_cem --variant full_cem_bfs_cc --backbone GINE --seeds 0 --epochs 1 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --integration_smoke --resume --skip_completed --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/integration --log_dir /data3/qhu/CSGNN/logs/molhiv/integration --cache_dir /data3/qhu/CSGNN/cache/molhiv --progress_every 1000
     ;;
+  precompute-pilot-caches)
+    for variant in ccfeat_binary_count pathmask_bfs full_cem_bfs_cc; do
+      python codes/experiments/run_molhiv.py --track unified_cem --variant "${variant}" --backbone GINE --precompute_cache_only --seeds 0 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/cache_precompute --log_dir /data3/qhu/CSGNN/logs/molhiv/cache_precompute --cache_dir /data3/qhu/CSGNN/cache/molhiv --progress_every 1000
+    done
+    ;;
+  convergence-core-seeds012)
+    for variant in base parameter_matched_base full_cem_bfs_cc; do
+      python codes/experiments/run_molhiv.py --track unified_cem --variant "${variant}" --backbone GINE --seeds 0 1 2 --epochs 30 --early_stopping_patience 10 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --convergence_pilot --resume --skip_completed --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/convergence_core --log_dir /data3/qhu/CSGNN/logs/molhiv/convergence_core --cache_dir /data3/qhu/CSGNN/cache/molhiv --progress_every 1000
+    done
+    ;;
+  convergence-components-seeds012)
+    for variant in base ccfeat_binary_count pathmask_bfs full_cem_bfs_cc; do
+      python codes/experiments/run_molhiv.py --track unified_cem --variant "${variant}" --backbone GINE --seeds 0 1 2 --epochs 30 --early_stopping_patience 10 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --convergence_pilot --resume --skip_completed --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/convergence_components --log_dir /data3/qhu/CSGNN/logs/molhiv/convergence_components --cache_dir /data3/qhu/CSGNN/cache/molhiv --progress_every 1000
+    done
+    ;;
   pilot-seeds012)
     for variant in base parameter_matched_base ccfeat_binary_count pathmask_bfs full_cem_bfs_cc; do
       python codes/experiments/run_molhiv.py --track unified_cem --variant "${variant}" --backbone GINE --seeds 0 1 2 --epochs 5 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/pilot_runs --log_dir /data3/qhu/CSGNN/logs/molhiv/pilot_runs --cache_dir /data3/qhu/CSGNN/cache/molhiv
@@ -83,7 +98,7 @@ case "${1:-}" in
     python codes/experiments/run_molhiv.py --track legacy_reproduction --variant legacy_csgnn_original --backbone GINE --seeds 0 --epochs 1 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/legacy --log_dir /data3/qhu/CSGNN/logs/molhiv/legacy --cache_dir /data3/qhu/CSGNN/cache/molhiv
     ;;
   *)
-    echo "usage: $0 {smoke-base|smoke-full-cem|integration-base|integration-full-cem|pilot-seeds012|legacy-smoke}" >&2
+    echo "usage: $0 {smoke-base|smoke-full-cem|integration-base|integration-full-cem|precompute-pilot-caches|convergence-core-seeds012|convergence-components-seeds012|pilot-seeds012|legacy-smoke}" >&2
     exit 2
     ;;
 esac
