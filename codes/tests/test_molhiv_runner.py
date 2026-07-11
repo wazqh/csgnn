@@ -46,9 +46,33 @@ from csgnn.cem_adapters import (
     destination_support_mask,
 )
 from csgnn.molhiv_contracts import MOLHIV_CONTRACTS, available_molhiv_variants, require_molhiv_contract
+from csgnn.molhiv_run_identity import (
+    MolHIVSourceIdentity,
+    build_run_identity,
+    code_identity_hash as identity_code_hash,
+    resolve_source_identity,
+    training_identity,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _run_git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def _tmp_git_repo() -> Path:
+    (ROOT / "tmp" / "tests").mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="molhiv_identity_repo_", dir=ROOT / "tmp" / "tests"))
+    _run_git(root, "init")
+    _run_git(root, "config", "user.email", "tests@example.invalid")
+    _run_git(root, "config", "user.name", "MolHIV Tests")
+    (root / ".gitignore").write_text("results/\nlogs/\ncache/\ndatasets/\ncheckpoints/\naudit_export/\n", encoding="utf-8")
+    (root / "tracked.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _run_git(root, "add", ".")
+    _run_git(root, "commit", "-m", "initial")
+    return root
 
 
 def _mol_graph() -> Data:
@@ -77,6 +101,130 @@ def _v2_config(variant: str = "full_cem_bfs_cc", k: int = 3, r: int = 6, version
         cycle_radius_R=r,
         **kwargs,
     )
+
+
+def _identity_args(**overrides):
+    values = dict(
+        track="unified_cem",
+        variant="base",
+        backbone="GINE",
+        seeds=[0],
+        epochs=3,
+        batch_size=2,
+        hidden_dim=64,
+        num_layers=3,
+        dropout=0.0,
+        path_gate_init=0.1,
+        cc_gate_init=0.1,
+        path_aggregation="mean",
+        channel_norm="layernorm",
+        lr=0.001,
+        weight_decay=0.0,
+        path_radius=3,
+        cycle_radius=6,
+        device="cpu",
+        data_root="ignored_data_root",
+        cache_dir="ignored_cache",
+        save_dir="ignored_results",
+        log_dir="ignored_logs",
+        smoke=False,
+        integration_smoke=False,
+        convergence_pilot=False,
+        convergence_protocol="",
+        final_run=False,
+        cache_schema_version=2,
+        force_rebuild_cache=False,
+        validate_cache_only=False,
+        require_complete_cache=False,
+        cache_scope="full_dataset",
+        cache_limit_graphs=None,
+        early_stopping_patience=0,
+        resume=False,
+        skip_completed=False,
+        allow_dirty_worktree=False,
+        checkpoint_every=1,
+        limit_graphs=None,
+        smoke_subset_seed=0,
+        smoke_train_size=64,
+        smoke_valid_size=32,
+        smoke_test_size=32,
+    )
+    values.update(overrides)
+    args = SimpleNamespace(**values)
+    args.molhiv_contract = require_molhiv_contract(args.variant)
+    return args
+
+
+def test_source_identity_clean_dirty_staged_untracked_and_ignored_runtime():
+    repo = _tmp_git_repo()
+    clean = resolve_source_identity(repo)
+    assert clean.worktree_dirty is False
+    assert clean.source_state_digest == resolve_source_identity(repo).source_state_digest
+    (repo / "tracked.py").write_text("VALUE = 2\n", encoding="utf-8")
+    assert resolve_source_identity(repo).worktree_dirty is True
+    _run_git(repo, "checkout", "--", "tracked.py")
+    (repo / "staged.py").write_text("VALUE = 3\n", encoding="utf-8")
+    _run_git(repo, "add", "staged.py")
+    assert resolve_source_identity(repo).worktree_dirty is True
+    _run_git(repo, "reset", "--", "staged.py")
+    (repo / "new_source.py").write_text("VALUE = 4\n", encoding="utf-8")
+    dirty_a = resolve_source_identity(repo)
+    (repo / "new_source.py").write_text("VALUE = 5\n", encoding="utf-8")
+    dirty_b = resolve_source_identity(repo)
+    assert dirty_a.worktree_dirty is True
+    assert dirty_a.source_state_digest != dirty_b.source_state_digest
+    (repo / "new_source.py").unlink()
+    (repo / "staged.py").unlink()
+    (repo / "results").mkdir()
+    (repo / "results" / "runtime.csv").write_text("ignored\n", encoding="utf-8")
+    assert resolve_source_identity(repo).worktree_dirty is False
+
+
+def test_training_hash_excludes_runtime_seed_resume_and_skip_but_includes_versions_and_structure():
+    args = _identity_args()
+    base = molhiv.training_config_hash(args)
+    assert molhiv.training_config_hash(_identity_args(save_dir="elsewhere", log_dir="elsewhere")) == base
+    assert molhiv.training_config_hash(_identity_args(resume=True, skip_completed=True)) == base
+    assert molhiv.training_config_hash(_identity_args(seeds=[99])) == base
+    assert molhiv.training_config_hash(_identity_args(variant="full_cem_bfs_cc")) != base
+    original = molhiv.MOLHIV_MODEL_SCHEMA_VERSION
+    try:
+        molhiv.MOLHIV_MODEL_SCHEMA_VERSION = original + 1
+        assert molhiv.training_config_hash(args) != base
+    finally:
+        molhiv.MOLHIV_MODEL_SCHEMA_VERSION = original
+
+
+def test_code_and_run_hashes_change_for_source_or_seed():
+    source_a = MolHIVSourceIdentity("commit", "tree_a", False, "digest_a")
+    source_b = MolHIVSourceIdentity("commit", "tree_b", False, "digest_b")
+    args = _identity_args()
+    training = training_identity(molhiv.canonical_training_config(args, args.molhiv_contract, protocol="official_ogb_split"))
+    code_a = identity_code_hash(source_a, runner_schema_version=1, model_schema_version=1, checkpoint_schema_version=1, completion_schema_version=1)
+    code_b = identity_code_hash(source_b, runner_schema_version=1, model_schema_version=1, checkpoint_schema_version=1, completion_schema_version=1)
+    run_a0 = build_run_identity(source=source_a, training=training, code_hash=code_a, seed=0, dataset=molhiv.DATASET_NAME, protocol="official_ogb_split", canonical_variant="base")
+    run_a1 = build_run_identity(source=source_a, training=training, code_hash=code_a, seed=1, dataset=molhiv.DATASET_NAME, protocol="official_ogb_split", canonical_variant="base")
+    run_b0 = build_run_identity(source=source_b, training=training, code_hash=code_b, seed=0, dataset=molhiv.DATASET_NAME, protocol="official_ogb_split", canonical_variant="base")
+    assert code_a != code_b
+    assert run_a0.run_identity_hash != run_a1.run_identity_hash
+    assert run_a0.run_identity_hash != run_b0.run_identity_hash
+
+
+def test_dirty_worktree_policy_allows_only_explicit_development_smoke():
+    dirty_source = MolHIVSourceIdentity("commit", "tree", True, "dirty_digest")
+    try:
+        molhiv.validate_dirty_worktree_policy(_identity_args(), dirty_source, "official_ogb_split")
+    except RuntimeError as exc:
+        assert "Dirty worktree is prohibited" in str(exc)
+    else:
+        raise AssertionError("dirty official run should fail")
+    try:
+        molhiv.validate_dirty_worktree_policy(_identity_args(smoke=True), dirty_source, "smoke")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("dirty smoke without flag should fail")
+    molhiv.validate_dirty_worktree_policy(_identity_args(smoke=True, allow_dirty_worktree=True), dirty_source, "smoke")
 
 
 def test_v2_config_hash_is_deterministic_and_excludes_runtime_context():
@@ -1007,7 +1155,9 @@ def _run_training_with_validation_sequence(
     convergence_protocol: str = "",
     save_dir: Path | None = None,
     resume: bool = False,
+    skip_completed: bool = False,
     checkpoint_every: int = 0,
+    interrupt_after_epoch: int | None = None,
 ):
     class TinyDataset:
         data = SimpleNamespace(y=torch.tensor([[0.0], [1.0], [0.0], [1.0], [0.0], [1.0]]))
@@ -1063,8 +1213,8 @@ def _run_training_with_validation_sequence(
     def fake_train_one_epoch(model, loader, optimizer, device):
         state["epoch"] += 1
         with torch.no_grad():
-            model.marker.fill_(float(state["epoch"]))
-        return float(state["epoch"])
+            model.marker.add_(1.0)
+        return float(model.marker.item())
 
     def fake_evaluate(model, loader, evaluator, device, *, split_name, protocol):
         calls.append((split_name, float(model.marker.item())))
@@ -1082,13 +1232,23 @@ def _run_training_with_validation_sequence(
         molhiv.MolHIVGINE,
         molhiv.train_one_epoch,
         molhiv.evaluate,
+        molhiv.save_training_checkpoint,
     )
+
+    def maybe_interrupting_save(path, **kwargs):
+        originals[-1](path, **kwargs)
+        metadata = kwargs.get("metadata", {})
+        if interrupt_after_epoch is not None and path.name == "last.pt" and int(metadata.get("epoch", 0)) == interrupt_after_epoch:
+            raise RuntimeError(f"intentional_interrupt_after_epoch_{interrupt_after_epoch}")
+
     try:
         molhiv.load_dataset = fake_load_dataset
         molhiv.prepare_dataset = fake_prepare_dataset
         molhiv.MolHIVGINE = TinyModel
         molhiv.train_one_epoch = fake_train_one_epoch
         molhiv.evaluate = fake_evaluate
+        molhiv.save_training_checkpoint = maybe_interrupting_save
+        (ROOT / "tmp" / "tests").mkdir(parents=True, exist_ok=True)
         args = SimpleNamespace(
             track="unified_cem",
             variant=variant,
@@ -1110,7 +1270,7 @@ def _run_training_with_validation_sequence(
             device="cpu",
             data_root=str(ROOT / "tmp" / "tests" / "molhiv_fake_data"),
             cache_dir=str(ROOT / "tmp" / "tests" / "molhiv_fake_cache"),
-            save_dir=str(save_dir or (ROOT / "tmp" / "tests" / "molhiv_fake_results")),
+            save_dir=str(save_dir or Path(tempfile.mkdtemp(prefix="molhiv_fake_results_", dir=ROOT / "tmp" / "tests"))),
             log_dir=str(ROOT / "tmp" / "tests" / "molhiv_fake_logs"),
             smoke=False,
             integration_smoke=False,
@@ -1122,7 +1282,7 @@ def _run_training_with_validation_sequence(
             validate_cache_only=False,
             early_stopping_patience=0,
             resume=resume,
-            skip_completed=False,
+            skip_completed=skip_completed,
             checkpoint_every=checkpoint_every,
             limit_graphs=None,
             smoke_subset_seed=0,
@@ -1148,6 +1308,7 @@ def _run_training_with_validation_sequence(
             molhiv.MolHIVGINE,
             molhiv.train_one_epoch,
             molhiv.evaluate,
+            molhiv.save_training_checkpoint,
         ) = originals
     return rows, epoch_rows, calls
 
@@ -1211,19 +1372,38 @@ def test_checkpoint_best_last_resume_and_incompatible_config_rejected():
             save_dir=save_dir,
             checkpoint_every=1,
         )
-        ckpt_dir = molhiv.checkpoint_dir(save_dir, "base", 0)
+        ckpt_dir = Path(rows[0]["checkpoint_dir"])
         best = ckpt_dir / "best.pt"
         last = ckpt_dir / "last.pt"
-        state = ckpt_dir / "state.json"
+        state = ckpt_dir / "run_state.json"
         assert best.exists()
         assert last.exists()
         assert state.exists()
-        payload = molhiv.load_training_checkpoint(best, variant="base", seed=0, protocol="convergence_pilot_v2", config_hash=rows[0]["config_hash"])
+        payload = molhiv.load_training_checkpoint(best, expected_identity={
+            "checkpoint_schema_version": molhiv.MOLHIV_CHECKPOINT_SCHEMA_VERSION,
+            "runner_schema_version": molhiv.MOLHIV_RUNNER_SCHEMA_VERSION,
+            "model_schema_version": molhiv.MOLHIV_MODEL_SCHEMA_VERSION,
+            "completion_schema_version": molhiv.MOLHIV_COMPLETION_SCHEMA_VERSION,
+            "training_config_hash": rows[0]["training_config_hash"],
+            "run_identity_hash": rows[0]["run_identity_hash"],
+            "code_identity_hash": rows[0]["code_identity_hash"],
+            "canonical_variant": "base",
+            "seed": 0,
+            "protocol": "convergence_pilot_v2",
+            "checkpoint_kind": "best",
+        })
         assert payload["best_epoch"] == 2
         assert "optimizer_state_dict" in payload
         assert "python_random_state" in payload
+        assert "source_state_digest" in payload
         try:
-            molhiv.load_training_checkpoint(best, variant="full_cem_bfs_cc", seed=0, protocol="convergence_pilot_v2", config_hash=rows[0]["config_hash"])
+            molhiv.load_training_checkpoint(best, expected_identity={
+                "checkpoint_schema_version": molhiv.MOLHIV_CHECKPOINT_SCHEMA_VERSION,
+                "canonical_variant": "full_cem_bfs_cc",
+                "seed": 0,
+                "protocol": "convergence_pilot_v2",
+                "training_config_hash": rows[0]["training_config_hash"],
+            })
         except RuntimeError as exc:
             assert "Incompatible checkpoint" in str(exc)
         else:
@@ -1234,11 +1414,158 @@ def test_checkpoint_best_last_resume_and_incompatible_config_rejected():
             convergence_protocol="convergence_pilot_v2",
             save_dir=save_dir,
             resume=True,
+            skip_completed=True,
             checkpoint_every=1,
         )
         assert resumed_epoch_rows == []
         assert resumed_rows[0]["test_evaluations"] == 1
-        assert resumed_calls[-1][0] == "test"
+        assert resumed_rows[0]["run_status"] == "skipped_completed"
+        assert resumed_calls == []
+
+
+def test_interrupted_and_resumed_tiny_molhiv_run_matches_one_shot():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        one_shot_rows, one_shot_epochs, _ = _run_training_with_validation_sequence(
+            [0.60, 0.70, 0.65],
+            save_dir=root / "one_shot",
+            checkpoint_every=1,
+        )
+        try:
+            _run_training_with_validation_sequence(
+                [0.60, 0.70, 0.65],
+                save_dir=root / "resumed",
+                checkpoint_every=1,
+                interrupt_after_epoch=1,
+            )
+        except RuntimeError as exc:
+            assert "intentional_interrupt_after_epoch_1" in str(exc)
+        else:
+            raise AssertionError("fixture should interrupt after epoch 1")
+        resumed_rows, resumed_epochs, _ = _run_training_with_validation_sequence(
+            [0.70, 0.65],
+            save_dir=root / "resumed",
+            resume=True,
+            checkpoint_every=1,
+        )
+        for field in ("best_epoch", "valid_value", "test_value", "stop_reason", "test_evaluations"):
+            assert resumed_rows[0][field] == one_shot_rows[0][field]
+        assert [row["epoch"] for row in one_shot_epochs] == [1, 2, 3]
+        assert [row["epoch"] for row in resumed_epochs] == [2, 3]
+        one_best = molhiv.load_training_checkpoint(
+            Path(one_shot_rows[0]["checkpoint_dir"]) / "best.pt",
+            expected_identity={
+                "checkpoint_schema_version": molhiv.MOLHIV_CHECKPOINT_SCHEMA_VERSION,
+                "run_identity_hash": one_shot_rows[0]["run_identity_hash"],
+                "checkpoint_kind": "best",
+            },
+        )
+        resumed_best = molhiv.load_training_checkpoint(
+            Path(resumed_rows[0]["checkpoint_dir"]) / "best.pt",
+            expected_identity={
+                "checkpoint_schema_version": molhiv.MOLHIV_CHECKPOINT_SCHEMA_VERSION,
+                "run_identity_hash": resumed_rows[0]["run_identity_hash"],
+                "checkpoint_kind": "best",
+            },
+        )
+        assert torch.equal(one_best["model_state_dict"]["marker"], resumed_best["model_state_dict"]["marker"])
+        assert one_best["optimizer_state_dict"] == resumed_best["optimizer_state_dict"]
+        assert one_best["scheduler_state_dict"] == resumed_best["scheduler_state_dict"]
+
+
+def test_historical_checkpoint_schema_is_rejected_before_state_use():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "old.pt"
+        torch.save({"variant": "base", "model_state_dict": {"unexpected": torch.tensor([1.0])}}, path)
+        try:
+            molhiv.load_training_checkpoint(path, variant="base", seed=0, protocol="official_ogb_split", config_hash="old")
+        except RuntimeError as exc:
+            assert "Historical checkpoint format rejected" in str(exc)
+        else:
+            raise AssertionError("schema-less checkpoint should be rejected")
+
+
+def test_checkpoint_validation_reports_all_identity_mismatches_and_rejects_temps():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "ckpt.pt"
+        payload = {
+            "checkpoint_schema_version": molhiv.MOLHIV_CHECKPOINT_SCHEMA_VERSION,
+            "runner_schema_version": molhiv.MOLHIV_RUNNER_SCHEMA_VERSION,
+            "model_schema_version": molhiv.MOLHIV_MODEL_SCHEMA_VERSION,
+            "completion_schema_version": molhiv.MOLHIV_COMPLETION_SCHEMA_VERSION,
+            "training_config_hash": "observed_training",
+            "run_identity_hash": "observed_run",
+            "code_identity_hash": "observed_code",
+            "canonical_variant": "base",
+            "seed": 0,
+            "protocol": "official_ogb_split",
+            "model_state_dict": {"marker": torch.tensor([1.0])},
+        }
+        torch.save(payload, path)
+        try:
+            molhiv.load_training_checkpoint(path, expected_identity={
+                "training_config_hash": "expected_training",
+                "run_identity_hash": "expected_run",
+                "code_identity_hash": "expected_code",
+                "canonical_variant": "full_cem_bfs_cc",
+            })
+        except RuntimeError as exc:
+            text = str(exc)
+            assert "training_config_hash" in text
+            assert "run_identity_hash" in text
+            assert "code_identity_hash" in text
+            assert "canonical_variant" in text
+        else:
+            raise AssertionError("identity mismatch should be rejected")
+        tmp_path = Path(tmp) / ".best.pt.tmp.123"
+        torch.save(payload, tmp_path)
+        try:
+            molhiv.load_training_checkpoint(tmp_path, expected_identity={})
+        except RuntimeError as exc:
+            assert "Temporary checkpoint file" in str(exc)
+        else:
+            raise AssertionError("temporary checkpoint should be rejected")
+
+
+def test_finalization_test_pending_fails_closed_and_test_done_skip_reuses_row():
+    with tempfile.TemporaryDirectory() as tmp:
+        save_dir = Path(tmp)
+        rows, _, _ = _run_training_with_validation_sequence([0.60], save_dir=save_dir, checkpoint_every=1)
+        ckpt_dir = Path(rows[0]["checkpoint_dir"])
+        finalization = molhiv.read_json(molhiv.finalization_path(ckpt_dir))
+        finalization["test_status"] = "test_pending"
+        finalization["test_value"] = ""
+        finalization["final_run_row"] = {}
+        molhiv.atomic_write_json(molhiv.finalization_path(ckpt_dir), finalization)
+        (ckpt_dir / "completion.json").unlink()
+        try:
+            _run_training_with_validation_sequence([0.99], save_dir=save_dir, resume=True, checkpoint_every=1)
+        except RuntimeError as exc:
+            assert "Ambiguous interrupted finalization" in str(exc)
+        else:
+            raise AssertionError("test_pending recovery should fail closed")
+
+
+def test_valid_completion_without_skip_fails_and_with_skip_avoids_dataset_model_and_eval():
+    with tempfile.TemporaryDirectory() as tmp:
+        save_dir = Path(tmp)
+        rows, _, _ = _run_training_with_validation_sequence([0.60], save_dir=save_dir, checkpoint_every=1)
+        try:
+            _run_training_with_validation_sequence([0.99], save_dir=save_dir, checkpoint_every=1)
+        except RuntimeError as exc:
+            assert "Valid completion already exists" in str(exc)
+        else:
+            raise AssertionError("valid completion without skip should fail")
+        skipped_rows, skipped_epochs, calls = _run_training_with_validation_sequence(
+            [0.99],
+            save_dir=save_dir,
+            skip_completed=True,
+            checkpoint_every=1,
+        )
+        assert skipped_rows[0]["run_status"] == "skipped_completed"
+        assert skipped_rows[0]["run_identity_hash"] == rows[0]["run_identity_hash"]
+        assert skipped_epochs == []
+        assert calls == []
 
 
 def test_cache_provenance_fields_for_structural_and_control_rows():

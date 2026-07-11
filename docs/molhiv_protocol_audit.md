@@ -324,16 +324,81 @@ early-stop trigger status, run status, error, and config hash. Learning-curve
 rows are merged atomically by `(track, protocol, variant, seed, epoch,
 config_hash)` so separate variant invocations cannot overwrite each other.
 
-V2 convergence checkpoints are stored under
+Historical V2 convergence checkpoints were stored under
 `results/molhiv/convergence_core_v2/checkpoints/<variant>/seed_<seed>/` as
-`best.pt`, `last.pt`, and `state.json`. Checkpoints include model state,
-optimizer state, scheduler state when present, Python/NumPy/PyTorch CPU and CUDA
-RNG state, variant, seed, epoch, best epoch, best validation value, early-stop
-counter, config hash, git commit, protocol, K, R, cache schema/version, and
-structural config hash for structural variants. Resume requires matching
-variant, seed, protocol, and config hash; incompatible checkpoints are rejected.
-Resume does not duplicate epoch rows, and test evaluation remains exactly once
-after restoring the validation-best checkpoint.
+`best.pt`, `last.pt`, and `state.json`. Those files are historical records only.
+They do not carry the repaired checkpoint schema, Git tree identity, source-state
+digest, completion schema, or run identity. The repaired runner rejects
+schema-less and older-schema checkpoints before loading model, optimizer,
+scheduler, scaler, RNG, or data-order state. Historical checkpoints are not
+rewritten, migrated, copied, or automatically discovered as valid repaired
+checkpoints.
+
+Repaired MolHIV checkpoints use configuration-specific directories:
+`checkpoints/checkpoint_schema_v<V>/<canonical_variant>/<training_config_hash>/seed_<seed>/`.
+This prevents collisions between variant/seed pairs that differ by behavioral
+configuration, corrected implementation version, structural cache identity, Git
+tree, or checkpoint schema. Each directory can contain `best.pt`, `last.pt`,
+`run_state.json`, `finalization.json`, and `completion.json`.
+
+The repaired identity model separates three hashes:
+
+- `training_config_hash`: SHA-256 of canonical JSON for behavior-changing data,
+  model, structural, training, selection, and reproducibility settings. It
+  excludes output/log/checkpoint paths, timestamps, hostname/PID, `--resume`,
+  `--skip_completed`, and seed. It includes MolHIV contract implementation
+  ID/version, runner/model schema versions, and structural preprocessing/config
+  identity.
+- `code_identity_hash`: SHA-256 over Git commit, Git tree hash, source-state
+  digest, runner schema, model schema, checkpoint schema, and completion schema.
+- `run_identity_hash`: SHA-256 over training hash, code hash, seed, dataset,
+  protocol, and canonical variant.
+
+Source identity records `git_commit`, `git_tree_hash`, `worktree_dirty`, and
+`source_state_digest`. Clean trees hash commit/tree only. Dirty development
+smoke identities hash commit/tree, tracked binary diff, staged diff,
+non-ignored untracked paths, and each untracked file digest. Official,
+integration, pilot, convergence, final, reconstruction performance, and
+full-dataset training protocols reject dirty worktrees before dataset loading.
+Dirty runs are allowed only for explicitly labeled smoke development with
+`--allow_dirty_worktree`, and such checkpoints resume only under the identical
+source-state digest.
+
+Repaired checkpoint validation compares schema versions, Git commit/tree/source
+digest, code/training/run hashes, MolHIV contract implementation ID/version,
+canonical variant, seed, protocol, structural config hash, preprocessing ID,
+cache schema/version, and cache scope before any state is loaded. All mismatched
+fields are reported together; there is no best-effort or partial resume mode.
+New checkpoints persist Python, NumPy, PyTorch CPU, CUDA RNG state, and the
+training DataLoader generator state needed for epoch-boundary resume.
+
+`run_state.json` is an informational journal with `initialized`, `training`,
+`early_stopped`, `max_epoch_reached`, `finalizing`, `completed`, and `failed`
+style states. It is not authoritative for state restoration; checkpoint payloads
+remain authoritative.
+
+Final test execution is guarded by `finalization.json`. The state machine is
+`not_started -> validation_restored -> test_pending -> test_done -> row_committed -> completed`.
+The runner restores and validates the best checkpoint before final test, records
+`test_pending`, evaluates test once, persists `test_done` with metrics, persists
+the final row and checksum, then writes `completion.json`. If recovery sees
+`test_pending` without a persisted result, it fails closed as ambiguous and does
+not rerun test. `test_done` and `row_committed` recovery reuse the persisted
+test result and do not evaluate test again. There is intentionally no automatic
+rerun-test flag.
+
+`completion.json` is written only after the final test result and final row are
+durably recorded. Completion validation checks completed status, exact identity,
+`test_evaluations=1`, final-row checksum, checkpoint checksums, finalization
+state, and embedded final-row identity.
+
+`--skip_completed` now performs real pre-execution skipping. The runner resolves
+contracts, source identity, canonical training config, hashes, and
+configuration-specific completion paths first. If every requested run has a
+valid completion record, training data are not loaded. In mixed matrices, only
+incomplete runs proceed to dataset/model/optimizer/training/evaluation work;
+completed seeds reuse the validated embedded final row. Without
+`--skip_completed`, a valid completion in the target directory is a hard error.
 
 Structural run rows now record `cache_created_git_commit`,
 `cache_validated_by_git_commit`, and `provenance_warning` in addition to schema,

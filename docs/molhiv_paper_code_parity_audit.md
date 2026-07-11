@@ -215,6 +215,49 @@ Reports must use the provenance classes
 `historical_current_implementation`, `corrected_current_implementation`, and
 `explicit_nonexact_reconstruction`.
 
+## Repaired Runner Identity Boundary
+
+The repaired MolHIV runner treats historical result CSVs and historical
+checkpoints as provenance records, not as completion state for new runs. Older
+checkpoints lack the repaired checkpoint schema and are rejected before model or
+optimizer state is loaded. They are not migrated or rewritten.
+
+New runs separate `training_config_hash`, `code_identity_hash`, and
+`run_identity_hash`. The training hash covers canonical behavior-changing data,
+model, structural, training, selection, and reproducibility settings, including
+MolHIV contract implementation version and structural preprocessing identity.
+It excludes output/log/checkpoint paths, timestamps, resume/skip flags, and
+seed. The code hash covers Git commit, Git tree hash, source-state digest, and
+runner/model/checkpoint/completion schema versions. The run hash combines
+training hash, code hash, seed, dataset, protocol, and canonical variant.
+
+Source identity records Git commit, Git tree, dirty status, and a source-state
+digest. Official, integration, pilot, convergence, final, reconstruction
+performance, and full-dataset training protocols reject dirty worktrees before
+dataset loading. `--allow_dirty_worktree` is only for explicitly labeled smoke
+development and requires exact source digest match on resume.
+
+Repaired checkpoints live under
+`checkpoints/checkpoint_schema_v<V>/<canonical_variant>/<training_config_hash>/seed_<seed>/`
+with `best.pt`, `last.pt`, `run_state.json`, `finalization.json`, and
+`completion.json`. Checkpoint validation compares schema, code, source,
+contract, variant, seed, protocol, structural config, preprocessing, and cache
+scope identities before loading any state. Python, NumPy, PyTorch CPU/CUDA RNG,
+and DataLoader generator state are stored for epoch-boundary resume.
+
+Final test execution is protected by `finalization.json`. `test_pending` without
+a persisted result is fail-closed and never automatically rerun; `test_done` and
+`row_committed` recovery reuse persisted metrics. `completion.json` is written
+only after the final test result and final row checksum are persisted, and
+completion validation requires `test_evaluations=1`, checkpoint checksums, and
+matching embedded row identity.
+
+`--skip_completed` now validates `completion.json` before expensive work. If all
+requested runs are complete, the training dataset is not loaded. In mixed
+matrices, completed seeds avoid model, optimizer, train-loop, validation, and
+test execution while incomplete seeds proceed normally. A valid completion
+without `--skip_completed` fails rather than rerunning into the same directory.
+
 ## Phase D.7 Cache Boundary Correction
 
 MolHIV structural cache construction is now separated from model training for

@@ -51,12 +51,25 @@ from csgnn.molhiv_contracts import (
     contract_metadata,
     require_molhiv_contract,
 )
+from csgnn.molhiv_run_identity import (
+    MolHIVRunIdentity,
+    MolHIVSourceIdentity,
+    build_run_identity,
+    code_identity_hash as build_code_identity_hash,
+    canonical_json_hash,
+    collect_mismatches,
+    format_identity_mismatches,
+    resolve_source_identity,
+    sha256_hex,
+    training_identity,
+)
 from csgnn.experiment_harness import select_device, set_seed
 from csgnn.experiment_timing import peak_gpu_mem_mb
 from scripts.check_molecular_environment import build_report as build_molecular_environment_report
 
 
 RUN_FIELDS = [
+    "runner_schema_version", "model_schema_version", "checkpoint_schema_version", "completion_schema_version",
     "track", "dataset", "protocol", "backbone", "variant", "requested_variant", "canonical_variant",
     "molhiv_implementation_id", "molhiv_implementation_version", "model_family", "backbone_implementation",
     "path_support_semantics", "path_hop_start", "cc_encoding", "cc_length_bins", "structural_placement",
@@ -79,7 +92,13 @@ RUN_FIELDS = [
     "created_git_tree", "validated_by_git_commit", "validated_by_git_tree", "provenance_warning",
     "peak_gpu_mem_mb", "peak_cpu_mem_mb", "cache_hit", "cache_miss",
     "edge_index_preserved", "edge_attr_preserved",
-    "device", "git_commit", "config_hash", "run_status", "error",
+    "device", "git_commit", "git_tree_hash", "worktree_dirty", "source_state_digest",
+    "training_config_hash", "code_identity_hash", "run_identity_hash", "config_hash",
+    "checkpoint_dir", "best_checkpoint_sha256", "last_checkpoint_sha256",
+    "epochs_run", "last_completed_epoch", "early_stopped", "stop_reason",
+    "completion_status", "test_completed",
+    "contract_implementation_id", "contract_implementation_version",
+    "run_status", "error",
     "numpy_version", "rdkit_distribution", "rdkit_version", "ogb_version", "torch_version", "pyg_version",
     "environment_abi_status", "environment_preflight_passed",
     "smoke_only", "integration_smoke", "exclude_from_final_summary", "limit_graphs", "legacy_fidelity",
@@ -112,7 +131,7 @@ EPOCH_FIELDS = [
     "validation_improved", "is_best_epoch", "best_valid_so_far",
     "epoch_train_time_sec", "epoch_valid_time_sec",
     "checkpoint_saved", "early_stop_counter", "early_stop_triggered",
-    "run_status", "error", "config_hash",
+    "run_status", "error", "config_hash", "training_config_hash", "run_identity_hash",
 ]
 
 CACHE_PRECOMPUTE_FIELDS = [
@@ -149,6 +168,11 @@ STRUCTURAL_CACHE_VARIANTS = {
 DATASET_NAME = "ogbg-molhiv"
 DATASET_RELEASE = "ogb-1.3.6-ogbg-molhiv"
 V3_BOUNDED_SMOKE_MAX_GRAPHS = 32
+MOLHIV_RUNNER_SCHEMA_VERSION = 2
+MOLHIV_MODEL_SCHEMA_VERSION = 2
+MOLHIV_CHECKPOINT_SCHEMA_VERSION = 2
+MOLHIV_COMPLETION_SCHEMA_VERSION = 1
+HISTORICAL_CHECKPOINT_SCHEMA_VERSIONS = {None, 0, 1}
 MISSING_LEGACY_FIELDS = [
     "exact_molhiv_code_commit",
     "reported_82_22_seed_protocol",
@@ -181,25 +205,178 @@ def git_commit() -> str:
         return "unknown"
 
 
+def git_tree_hash() -> str:
+    try:
+        import subprocess
+        return subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=REPO_ROOT, text=True).strip()
+    except Exception:
+        return "unknown"
+
+
 def stable_hash(payload: object) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:16]
 
 
 def training_config_hash(args: argparse.Namespace) -> str:
-    ignored = {
-        "resume",
-        "skip_completed",
-        "checkpoint_every",
-        "save_dir",
-        "log_dir",
-        "progress_every",
-        "max_wall_minutes",
-        "environment_meta",
-        "molhiv_contract",
+    contract = getattr(args, "molhiv_contract", None) or require_molhiv_contract(args.variant)
+    protocol = protocol_name(args) if "protocol_name" in globals() else "unknown"
+    config = canonical_training_config(args, contract, protocol=protocol)
+    return training_identity(config).training_config_hash
+
+
+def _split_size_config(args: argparse.Namespace) -> dict[str, Any]:
+    if getattr(args, "smoke", False):
+        return {
+            "train_size": int(args.smoke_train_size),
+            "valid_size": int(args.smoke_valid_size),
+            "test_size": int(args.smoke_test_size),
+        }
+    if getattr(args, "limit_graphs", None) is not None:
+        return {"train_size": None, "valid_size": None, "test_size": None, "limit_graphs": int(args.limit_graphs)}
+    return {"train_size": 32901, "valid_size": 4113, "test_size": 4113}
+
+
+def structural_identity_config(args: argparse.Namespace, contract: MolHIVVariantContract) -> dict[str, Any]:
+    spec = v3_structural_preprocessing_spec(
+        variant=args.variant,
+        path_radius_K=args.path_radius,
+        cycle_radius_R=args.cycle_radius,
+    )
+    if spec is not None:
+        return {
+            "cache_schema_version": spec.cache_schema_version,
+            "preprocessing_version": spec.preprocessing_version,
+            "preprocessing_id": spec.preprocessing_id,
+            "structural_config_hash": v3_config_hash(spec),
+            "cache_scope": getattr(args, "cache_scope", "full_dataset"),
+            "path_enabled": spec.path_enabled,
+            "path_semantics": spec.path_semantics if spec.path_enabled else "none",
+            "path_hop_start": spec.path_hop_start,
+            "path_hop_end": spec.path_hop_end,
+            "cc_enabled": spec.cc_enabled,
+            "cc_encoding": spec.cc_encoding if spec.cc_enabled else "none",
+            "cc_bins": list(spec.cc_length_bins),
+            "cc_channels": list(spec.cc_channels),
+        }
+    if contract.use_pathmask or contract.use_ccfeat:
+        config = canonical_structural_cache_config(
+            dataset=DATASET_NAME,
+            dataset_release=DATASET_RELEASE,
+            variant=args.variant,
+            path_radius_K=args.path_radius,
+            cycle_radius_R=args.cycle_radius,
+            cache_schema_version=args.cache_schema_version,
+        )
+        return {
+            "cache_schema_version": int(args.cache_schema_version),
+            "preprocessing_version": PREPROCESSING_VERSION,
+            "preprocessing_id": "historical_v2",
+            "structural_config_hash": structural_config_hash(config),
+            "cache_scope": getattr(args, "cache_scope", "full_dataset"),
+            "path_enabled": bool(contract.use_pathmask),
+            "path_semantics": contract.path_support_semantics if contract.use_pathmask else "none",
+            "path_hop_start": contract.path_hop_start if contract.use_pathmask else None,
+            "path_hop_end": int(args.path_radius) if contract.use_pathmask else None,
+            "cc_enabled": bool(contract.use_ccfeat),
+            "cc_encoding": contract.cc_encoding if contract.use_ccfeat else "none",
+            "cc_bins": contract_cc_length_bins(contract, args.cycle_radius) if contract.use_ccfeat else [],
+            "cc_channels": contract_cc_feature_channels(contract, args.cycle_radius) if contract.use_ccfeat else [],
+        }
+    return {
+        "cache_schema_version": None,
+        "preprocessing_version": None,
+        "preprocessing_id": None,
+        "structural_config_hash": "",
+        "cache_scope": "none",
+        "path_enabled": False,
+        "path_semantics": "none",
+        "path_hop_start": None,
+        "path_hop_end": None,
+        "cc_enabled": False,
+        "cc_encoding": "none",
+        "cc_bins": [],
+        "cc_channels": [],
     }
-    payload = {key: value for key, value in vars(args).items() if key not in ignored}
-    return stable_hash(payload)
+
+
+def canonical_training_config(args: argparse.Namespace, contract: MolHIVVariantContract, *, protocol: str) -> dict[str, Any]:
+    structural = structural_identity_config(args, contract)
+    sizes = _split_size_config(args)
+    return {
+        "schemas": {
+            "runner_schema_version": MOLHIV_RUNNER_SCHEMA_VERSION,
+            "model_schema_version": MOLHIV_MODEL_SCHEMA_VERSION,
+        },
+        "data": {
+            "dataset": DATASET_NAME,
+            "dataset_release": DATASET_RELEASE,
+            "split_protocol": protocol,
+            "evaluator": "ogbg-molhiv",
+            "task_type": "binary graph classification",
+            "num_tasks": 1,
+            **sizes,
+        },
+        "model": {
+            "requested_variant": args.variant,
+            "canonical_variant": contract.canonical_name,
+            "model_family": contract.model_family,
+            "backbone_implementation": contract.backbone_implementation,
+            "contract_implementation_id": contract.implementation_id,
+            "contract_implementation_version": contract.implementation_version,
+            "hidden_dim": int(args.hidden_dim),
+            "num_layers": int(args.num_layers),
+            "dropout": float(args.dropout),
+            "readout": "global_mean_pool",
+            "path_gate_init": float(args.path_gate_init),
+            "cc_gate_init": float(args.cc_gate_init),
+            "path_aggregation": args.path_aggregation,
+            "channel_norm": args.channel_norm,
+            "parameter_matched_control": args.variant == "parameter_matched_base",
+        },
+        "structure": structural,
+        "training": {
+            "max_epochs": int(args.epochs),
+            "early_stopping_patience": int(args.early_stopping_patience),
+            "batch_size": int(args.batch_size),
+            "optimizer": "Adam",
+            "learning_rate": float(args.lr),
+            "weight_decay": float(args.weight_decay),
+            "scheduler": None,
+            "gradient_clipping": None,
+            "loss": "BCEWithLogitsLoss",
+            "class_weighting": None,
+            "dataloader_worker_count": 0,
+        },
+        "selection": {
+            "selection_metric": "valid_rocauc",
+            "checkpoint_selection_split": "valid",
+            "test_evaluation_policy": "exactly_once_after_validation_best_restore",
+            "test_evaluations_expected": 1,
+        },
+        "reproducibility": {
+            "deterministic_flags": "set_seed",
+            "cublas_workspace_config": os.environ.get("CUBLAS_WORKSPACE_CONFIG"),
+            "precision": "float32",
+            "amp": False,
+        },
+    }
+
+
+def source_identity_for_args(args: argparse.Namespace) -> MolHIVSourceIdentity:
+    return getattr(args, "source_identity", None) or resolve_source_identity(REPO_ROOT)
+
+
+def dirty_worktree_allowed(args: argparse.Namespace, protocol: str) -> bool:
+    return bool(getattr(args, "allow_dirty_worktree", False) and getattr(args, "smoke", False) and protocol == "smoke")
+
+
+def validate_dirty_worktree_policy(args: argparse.Namespace, source: MolHIVSourceIdentity, protocol: str) -> None:
+    if source.worktree_dirty and not dirty_worktree_allowed(args, protocol):
+        raise RuntimeError(
+            "Dirty worktree is prohibited for this MolHIV protocol before dataset loading: "
+            f"protocol={protocol} source_state_digest={source.source_state_digest}"
+        )
 
 
 def write_csv(path: Path, fieldnames: list[str], rows: Iterable[dict]) -> None:
@@ -303,6 +480,14 @@ def atomic_torch_save(path: Path, payload: dict) -> None:
     tmp.replace(path)
 
 
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def cuda_rng_state() -> list[torch.Tensor]:
     if not torch.cuda.is_available():
         return []
@@ -314,8 +499,57 @@ def restore_cuda_rng_state(state: list[torch.Tensor]) -> None:
         torch.cuda.set_rng_state_all(state)
 
 
-def checkpoint_dir(save_dir: str | Path, variant: str, seed: int) -> Path:
-    return Path(save_dir) / "checkpoints" / variant / f"seed_{seed}"
+def checkpoint_dir(save_dir: str | Path, variant: str, seed: int, training_config_hash_value: str | None = None) -> Path:
+    if training_config_hash_value is None:
+        return Path(save_dir) / "checkpoints" / variant / f"seed_{seed}"
+    return (
+        Path(save_dir)
+        / "checkpoints"
+        / f"checkpoint_schema_v{MOLHIV_CHECKPOINT_SCHEMA_VERSION}"
+        / variant
+        / training_config_hash_value
+        / f"seed_{int(seed)}"
+    )
+
+
+def checkpoint_identity_fields(
+    run_identity: MolHIVRunIdentity,
+    *,
+    contract: MolHIVVariantContract,
+    requested_variant: str,
+    cache_schema_version: Any,
+    preprocessing_version: Any,
+    preprocessing_id: Any,
+    structural_config_hash: Any,
+    cache_scope: Any,
+) -> dict[str, Any]:
+    source = run_identity.source
+    return {
+        "checkpoint_schema_version": MOLHIV_CHECKPOINT_SCHEMA_VERSION,
+        "runner_schema_version": MOLHIV_RUNNER_SCHEMA_VERSION,
+        "model_schema_version": MOLHIV_MODEL_SCHEMA_VERSION,
+        "completion_schema_version": MOLHIV_COMPLETION_SCHEMA_VERSION,
+        "git_commit": source.git_commit,
+        "git_tree_hash": source.git_tree_hash,
+        "worktree_dirty": source.worktree_dirty,
+        "source_state_digest": source.source_state_digest,
+        "code_identity_hash": run_identity.code_identity_hash,
+        "contract_implementation_id": contract.implementation_id,
+        "contract_implementation_version": contract.implementation_version,
+        "training_config_hash": run_identity.training.training_config_hash,
+        "run_identity_hash": run_identity.run_identity_hash,
+        "canonical_training_config": run_identity.training.canonical_training_config,
+        "requested_variant": requested_variant,
+        "canonical_variant": contract.canonical_name,
+        "variant": requested_variant,
+        "seed": int(run_identity.seed),
+        "protocol": run_identity.protocol,
+        "cache_schema_version": cache_schema_version,
+        "preprocessing_version": preprocessing_version,
+        "preprocessing_id": preprocessing_id,
+        "structural_config_hash": structural_config_hash,
+        "cache_scope": cache_scope,
+    }
 
 
 def checkpoint_metadata(
@@ -359,34 +593,98 @@ def save_training_checkpoint(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
     metadata: dict[str, Any],
+    train_generator: torch.Generator | None = None,
+    scheduler: Any = None,
+    grad_scaler: Any = None,
+    checkpoint_kind: str = "last",
 ) -> None:
     payload = {
         **metadata,
         "model_state_dict": {key: value.detach().cpu().clone() for key, value in model.state_dict().items()},
         "optimizer_state_dict": optimizer.state_dict(),
-        "scheduler_state_dict": None,
+        "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
+        "grad_scaler_state_dict": grad_scaler.state_dict() if grad_scaler is not None else None,
         "python_random_state": random.getstate(),
         "numpy_random_state": np.random.get_state(),
         "torch_cpu_rng_state": torch.get_rng_state(),
         "torch_cuda_rng_state": cuda_rng_state(),
+        "train_generator_state": train_generator.get_state() if train_generator is not None else None,
+        "saved_at": datetime.now().isoformat(timespec="seconds"),
+        "checkpoint_kind": checkpoint_kind,
     }
     atomic_torch_save(path, payload)
-    state = dict(metadata)
-    state["checkpoint_path"] = str(path)
-    atomic_write_json(path.parent / "state.json", state)
-
-
-def load_training_checkpoint(path: Path, *, variant: str, seed: int, protocol: str, config_hash: str) -> dict[str, Any]:
-    payload = torch.load(path, map_location="cpu", weights_only=False)
-    expected = {
-        "variant": variant,
-        "seed": int(seed),
-        "protocol": protocol,
-        "config_hash": config_hash,
+    state = {
+        "run_identity_hash": metadata.get("run_identity_hash", ""),
+        "training_config_hash": metadata.get("training_config_hash", metadata.get("config_hash", "")),
+        "state": metadata.get("run_state", "training"),
+        "last_completed_epoch": int(metadata.get("epoch", 0)),
+        "best_epoch": int(metadata.get("best_epoch", 0)),
+        "best_valid": metadata.get("best_valid", ""),
+        "early_stop_counter": int(metadata.get("early_stop_counter", 0)),
+        "test_evaluations": int(metadata.get("test_evaluations", 0)),
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "checkpoint_path": str(path.resolve()),
     }
-    for key, value in expected.items():
-        if payload.get(key) != value:
-            raise RuntimeError(f"Incompatible checkpoint {path}: {key}={payload.get(key)!r} expected {value!r}")
+    atomic_write_json(path.parent / "run_state.json", state)
+
+
+def expected_checkpoint_identity(
+    run_identity: MolHIVRunIdentity,
+    *,
+    contract: MolHIVVariantContract,
+    requested_variant: str,
+    cache_schema_version: Any,
+    preprocessing_version: Any,
+    preprocessing_id: Any,
+    structural_config_hash: Any,
+    cache_scope: Any,
+) -> dict[str, Any]:
+    return checkpoint_identity_fields(
+        run_identity,
+        contract=contract,
+        requested_variant=requested_variant,
+        cache_schema_version=cache_schema_version,
+        preprocessing_version=preprocessing_version,
+        preprocessing_id=preprocessing_id,
+        structural_config_hash=structural_config_hash,
+        cache_scope=cache_scope,
+    )
+
+
+def load_training_checkpoint(
+    path: Path,
+    *,
+    variant: str | None = None,
+    seed: int | None = None,
+    protocol: str | None = None,
+    config_hash: str | None = None,
+    expected_identity: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if path.name.startswith(".") or ".tmp." in path.name:
+        raise RuntimeError(f"Temporary checkpoint file is not a valid checkpoint: {path}")
+    payload = torch.load(path, map_location="cpu", weights_only=False)
+    observed_schema = payload.get("checkpoint_schema_version")
+    if observed_schema in HISTORICAL_CHECKPOINT_SCHEMA_VERSIONS:
+        raise RuntimeError(
+            f"Historical checkpoint format rejected before state loading: {path} "
+            f"checkpoint_schema_version={observed_schema!r}"
+        )
+    if observed_schema != MOLHIV_CHECKPOINT_SCHEMA_VERSION:
+        raise RuntimeError(
+            f"Unsupported checkpoint schema for {path}: observed={observed_schema!r} "
+            f"expected={MOLHIV_CHECKPOINT_SCHEMA_VERSION!r}"
+        )
+    expected = dict(expected_identity or {})
+    if not expected:
+        expected = {
+            "variant": variant,
+            "seed": int(seed) if seed is not None else None,
+            "protocol": protocol,
+            "training_config_hash": config_hash,
+        }
+    mismatches = collect_mismatches(expected, payload)
+    if mismatches:
+        raise RuntimeError(f"Incompatible checkpoint {path}: {format_identity_mismatches(mismatches)}")
     return payload
 
 
@@ -395,6 +693,118 @@ def restore_training_rng(payload: dict[str, Any]) -> None:
     np.random.set_state(payload["numpy_random_state"])
     torch.set_rng_state(payload["torch_cpu_rng_state"])
     restore_cuda_rng_state(payload.get("torch_cuda_rng_state", []))
+
+
+def restore_train_generator(payload: dict[str, Any], generator: torch.Generator) -> None:
+    state = payload.get("train_generator_state")
+    if state is not None:
+        generator.set_state(state)
+
+
+def write_run_state(path: Path, payload: dict[str, Any]) -> None:
+    state = {
+        "run_identity_hash": payload.get("run_identity_hash", ""),
+        "training_config_hash": payload.get("training_config_hash", ""),
+        "state": payload.get("state", "initialized"),
+        "last_completed_epoch": int(payload.get("last_completed_epoch", 0)),
+        "best_epoch": int(payload.get("best_epoch", 0)),
+        "best_valid": payload.get("best_valid", ""),
+        "early_stop_counter": int(payload.get("early_stop_counter", 0)),
+        "test_evaluations": int(payload.get("test_evaluations", 0)),
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    if payload.get("error"):
+        state["error"] = payload["error"]
+    atomic_write_json(path, state)
+
+
+def read_json(path: Path) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def final_row_checksum(row: dict[str, Any]) -> str:
+    return canonical_json_hash(row)
+
+
+def completion_path(ckpt_dir: Path) -> Path:
+    return ckpt_dir / "completion.json"
+
+
+def finalization_path(ckpt_dir: Path) -> Path:
+    return ckpt_dir / "finalization.json"
+
+
+def run_state_path(ckpt_dir: Path) -> Path:
+    return ckpt_dir / "run_state.json"
+
+
+def finalization_state(ckpt_dir: Path) -> dict[str, Any]:
+    payload = read_json(finalization_path(ckpt_dir))
+    if payload is not None:
+        return payload
+    return {
+        "run_identity_hash": "",
+        "best_checkpoint_sha256": "",
+        "best_epoch": 0,
+        "best_valid": "",
+        "test_status": "not_started",
+        "test_evaluations": 0,
+        "test_value": "",
+        "test_metrics": {},
+        "test_started_at": "",
+        "test_finished_at": "",
+        "final_run_row": {},
+        "final_run_row_sha256": "",
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+def update_finalization(ckpt_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    merged = finalization_state(ckpt_dir)
+    merged.update(payload)
+    merged["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    atomic_write_json(finalization_path(ckpt_dir), merged)
+    return merged
+
+
+def validate_completion_record(path: Path, run_identity: MolHIVRunIdentity) -> dict[str, Any]:
+    payload = read_json(path)
+    if payload is None:
+        raise RuntimeError(f"Completion record missing: {path}")
+    expected = {
+        "completion_schema_version": MOLHIV_COMPLETION_SCHEMA_VERSION,
+        "status": "completed",
+        "run_identity_hash": run_identity.run_identity_hash,
+        "training_config_hash": run_identity.training.training_config_hash,
+        "code_identity_hash": run_identity.code_identity_hash,
+        "git_commit": run_identity.source.git_commit,
+        "git_tree_hash": run_identity.source.git_tree_hash,
+        "source_state_digest": run_identity.source.source_state_digest,
+        "canonical_variant": run_identity.canonical_variant,
+        "seed": int(run_identity.seed),
+        "protocol": run_identity.protocol,
+        "test_evaluations": 1,
+        "test_completed": True,
+    }
+    mismatches = collect_mismatches(expected, payload)
+    row = payload.get("final_run_row", {})
+    if payload.get("final_run_row_sha256") != final_row_checksum(row):
+        mismatches.append(type("Mismatch", (), {"field": "final_run_row_sha256", "expected": final_row_checksum(row), "observed": payload.get("final_run_row_sha256")})())
+    for key in ("best_checkpoint_path", "last_checkpoint_path"):
+        checkpoint = payload.get(key)
+        digest_key = key.replace("_path", "_sha256")
+        if checkpoint and Path(checkpoint).exists() and file_sha256(Path(checkpoint)) != payload.get(digest_key):
+            mismatches.append(type("Mismatch", (), {"field": digest_key, "expected": file_sha256(Path(checkpoint)), "observed": payload.get(digest_key)})())
+    finalization = read_json(finalization_path(path.parent)) or {}
+    if finalization.get("test_status") not in {"test_done", "row_committed", "completed"}:
+        mismatches.append(type("Mismatch", (), {"field": "finalization.test_status", "expected": "test_done|row_committed|completed", "observed": finalization.get("test_status")})())
+    if row.get("run_identity_hash") != run_identity.run_identity_hash:
+        mismatches.append(type("Mismatch", (), {"field": "final_run_row.run_identity_hash", "expected": run_identity.run_identity_hash, "observed": row.get("run_identity_hash")})())
+    if mismatches:
+        raise RuntimeError(f"Invalid completion record {path}: {format_identity_mismatches(mismatches)}")
+    return payload
 
 
 def cache_provenance_fields(prep_meta: dict[str, Any], *, commit: str, structural: bool) -> dict[str, Any]:
@@ -2783,11 +3193,96 @@ def is_pilot_run(args: argparse.Namespace) -> bool:
     )
 
 
+def build_run_identities(args: argparse.Namespace, contract: MolHIVVariantContract, protocol: str) -> dict[int, MolHIVRunIdentity]:
+    source = source_identity_for_args(args)
+    if getattr(args, "enforce_dirty_worktree_policy", False):
+        validate_dirty_worktree_policy(args, source, protocol)
+    training = training_identity(canonical_training_config(args, contract, protocol=protocol))
+    code_hash = build_code_identity_hash(
+        source,
+        runner_schema_version=MOLHIV_RUNNER_SCHEMA_VERSION,
+        model_schema_version=MOLHIV_MODEL_SCHEMA_VERSION,
+        checkpoint_schema_version=MOLHIV_CHECKPOINT_SCHEMA_VERSION,
+        completion_schema_version=MOLHIV_COMPLETION_SCHEMA_VERSION,
+    )
+    return {
+        int(seed): build_run_identity(
+            source=source,
+            training=training,
+            code_hash=code_hash,
+            seed=int(seed),
+            dataset=DATASET_NAME,
+            protocol=protocol,
+            canonical_variant=contract.canonical_name,
+        )
+        for seed in args.seeds
+    }
+
+
+def run_identity_checkpoint_dir(args: argparse.Namespace, run_identity: MolHIVRunIdentity) -> Path:
+    return checkpoint_dir(
+        getattr(args, "save_dir", REPO_ROOT / "tmp" / "molhiv_checkpoints"),
+        run_identity.canonical_variant,
+        run_identity.seed,
+        run_identity.training.training_config_hash,
+    )
+
+
+def skipped_completed_row(args: argparse.Namespace, completion: dict[str, Any]) -> dict[str, Any]:
+    row = dict(completion["final_run_row"])
+    row["run_status"] = "skipped_completed"
+    return row
+
+
+def completed_rows_if_all_valid(args: argparse.Namespace, identities: dict[int, MolHIVRunIdentity]) -> list[dict[str, Any]] | None:
+    if not getattr(args, "skip_completed", False):
+        return None
+    rows = []
+    for seed, identity in identities.items():
+        path = completion_path(run_identity_checkpoint_dir(args, identity))
+        if not path.exists():
+            return None
+        rows.append(skipped_completed_row(args, validate_completion_record(path, identity)))
+    return rows
+
+
+def existing_completion_policy(args: argparse.Namespace, identity: MolHIVRunIdentity) -> dict[str, Any] | None:
+    path = completion_path(run_identity_checkpoint_dir(args, identity))
+    if not path.exists():
+        return None
+    completion = validate_completion_record(path, identity)
+    if getattr(args, "skip_completed", False):
+        return skipped_completed_row(args, completion)
+    raise RuntimeError(f"Valid completion already exists for run_identity_hash={identity.run_identity_hash}; use --skip_completed")
+
+
+def validate_epoch_log_for_resume(path: Path, run_identity: MolHIVRunIdentity, checkpoint_epoch: int) -> int:
+    rows = [
+        row for row in read_csv(path)
+        if row.get("run_identity_hash") == run_identity.run_identity_hash
+    ]
+    by_epoch: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        epoch = int(row.get("epoch", 0))
+        if epoch in by_epoch and by_epoch[epoch] != row:
+            raise RuntimeError(f"Conflicting epoch rows for run_identity_hash={run_identity.run_identity_hash} epoch={epoch}")
+        by_epoch[epoch] = row
+    highest = max(by_epoch, default=0)
+    if highest and highest != checkpoint_epoch:
+        raise RuntimeError(f"Checkpoint/epoch-log disagreement: checkpoint_epoch={checkpoint_epoch} epoch_log_highest={highest}")
+    return highest
+
+
 def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list[dict]]:
     contract = getattr(args, "molhiv_contract", None) or require_molhiv_contract(args.variant)
     args.molhiv_contract = contract
     env_meta = getattr(args, "environment_meta", molecular_environment_metadata(strict=True))
     run_wall_start = time.perf_counter()
+    protocol = protocol_name(args)
+    identities = build_run_identities(args, contract, protocol)
+    all_completed = completed_rows_if_all_valid(args, identities)
+    if all_completed is not None:
+        return all_completed, summarize_rows(all_completed, summary_scope_for_args(args)), []
     dataset, split, evaluator = load_dataset(args.data_root)
     split_meta = {
         "smoke_subset_seed": "",
@@ -2812,10 +3307,8 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             seed=args.smoke_subset_seed,
             cache_dir=args.cache_dir,
         )
-        protocol = "smoke"
     else:
         split = split_indices(split, args.limit_graphs)
-        protocol = protocol_name(args)
     all_indices = sorted(set(int(i) for key in split for i in split[key].tolist()))
     prepared, prep_meta = prepare_dataset(
         dataset,
@@ -2843,15 +3336,24 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
         torch.cuda.reset_peak_memory_stats(device)
     rows = []
     epoch_rows = []
-    commit = git_commit()
-    cfg_hash = training_config_hash(args)
+    first_identity = next(iter(identities.values()))
+    commit = first_identity.source.git_commit
+    cfg_hash = first_identity.training.training_config_hash
+    code_hash = first_identity.code_identity_hash
     structural_variant = variant_uses_structural_cache(args.variant)
     cache_fields = cache_provenance_fields(prep_meta, commit=commit, structural=structural_variant)
     budget_fields = epoch_budget_fields(args, protocol)
     effective_cache_status = cache_fields["cache_provenance_status"]
     for seed in args.seeds:
+        run_identity = identities[int(seed)]
+        completed_row = existing_completion_policy(args, run_identity)
+        if completed_row is not None:
+            rows.append(completed_row)
+            continue
         set_seed(seed)
-        train_loader = DataLoader(split_data["train"], batch_size=args.batch_size, shuffle=True)
+        train_generator = torch.Generator()
+        train_generator.manual_seed(int(seed))
+        train_loader = DataLoader(split_data["train"], batch_size=args.batch_size, shuffle=True, generator=train_generator)
         valid_loader = DataLoader(split_data["valid"], batch_size=args.batch_size, shuffle=False)
         test_loader = DataLoader(split_data["test"], batch_size=args.batch_size, shuffle=False)
         cc_dim = int(prepared[0].ccfeat.size(1)) if prepared and hasattr(prepared[0], "ccfeat") else 0
@@ -2880,23 +3382,67 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
         bad_epochs = 0
         seed_epoch_rows = []
         parameter_activity = unchecked_parameter_activity(model)
-        ckpt_dir = checkpoint_dir(getattr(args, "save_dir", REPO_ROOT / "tmp" / "molhiv_checkpoints"), args.variant, seed)
+        ckpt_dir = run_identity_checkpoint_dir(args, run_identity)
         best_path = ckpt_dir / "best.pt"
         last_path = ckpt_dir / "last.pt"
+        run_state_file = run_state_path(ckpt_dir)
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        expected_identity = expected_checkpoint_identity(
+            run_identity,
+            contract=contract,
+            requested_variant=args.variant,
+            cache_schema_version=prep_meta.get("cache_schema_version", None),
+            preprocessing_version=prep_meta.get("preprocessing_version", None),
+            preprocessing_id=prep_meta.get("preprocessing_id", None),
+            structural_config_hash=prep_meta.get("structural_config_hash", ""),
+            cache_scope=prep_meta.get("cache_scope", "none" if not structural_variant else getattr(args, "cache_scope", "full_dataset")),
+        )
+        write_run_state(run_state_file, {
+            "run_identity_hash": run_identity.run_identity_hash,
+            "training_config_hash": cfg_hash,
+            "state": "initialized",
+            "last_completed_epoch": 0,
+            "best_epoch": 0,
+            "best_valid": "",
+            "early_stop_counter": 0,
+            "test_evaluations": 0,
+        })
         start_epoch = 1
+        stop_reason = "max_epoch_reached"
+        last_completed_epoch = 0
         if getattr(args, "resume", False) and last_path.exists():
-            payload = load_training_checkpoint(last_path, variant=args.variant, seed=seed, protocol=protocol, config_hash=cfg_hash)
+            if not best_path.exists():
+                raise RuntimeError(f"Cannot resume because last checkpoint exists but best checkpoint is missing: {best_path}")
+            payload = load_training_checkpoint(last_path, expected_identity=expected_identity)
+            validate_epoch_log_for_resume(learning_curve_path(args, output_paths(args)[0]), run_identity, int(payload["epoch"]))
             model.load_state_dict(payload["model_state_dict"])
             optimizer.load_state_dict(payload["optimizer_state_dict"])
             restore_training_rng(payload)
+            restore_train_generator(payload, train_generator)
             start_epoch = int(payload["epoch"]) + 1
+            last_completed_epoch = int(payload["epoch"])
             best_epoch = int(payload["best_epoch"])
             best_valid = float(payload["best_valid"])
             bad_epochs = int(payload["early_stop_counter"])
-            if best_path.exists():
-                best_payload = load_training_checkpoint(best_path, variant=args.variant, seed=seed, protocol=protocol, config_hash=cfg_hash)
-                best_state = best_payload["model_state_dict"]
+            best_payload = load_training_checkpoint(best_path, expected_identity={**expected_identity, "checkpoint_kind": "best"})
+            best_state = best_payload["model_state_dict"]
+        elif getattr(args, "resume", False) and best_path.exists() and not last_path.exists():
+            finalization = read_json(finalization_path(ckpt_dir)) or {}
+            if finalization.get("test_status") not in {"validation_restored", "test_done", "row_committed", "completed"}:
+                raise RuntimeError(f"Best checkpoint without last checkpoint is not resumable incomplete training: {best_path}")
+        elif last_path.exists() and not best_path.exists():
+            raise RuntimeError(f"Last checkpoint exists but best checkpoint is missing: {best_path}")
         for epoch in range(start_epoch, args.epochs + 1):
+            write_run_state(run_state_file, {
+                "run_identity_hash": run_identity.run_identity_hash,
+                "training_config_hash": cfg_hash,
+                "state": "training",
+                "last_completed_epoch": last_completed_epoch,
+                "best_epoch": best_epoch,
+                "best_valid": best_valid,
+                "early_stop_counter": bad_epochs,
+                "test_evaluations": 0,
+            })
             t0 = time.perf_counter()
             train_result = train_one_epoch(model, train_loader, optimizer, device)
             if isinstance(train_result, tuple):
@@ -2925,26 +3471,22 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             early_stop_triggered = bool(args.early_stopping_patience and bad_epochs >= args.early_stopping_patience)
             checkpoint_every = int(getattr(args, "checkpoint_every", 0))
             checkpoint_saved = improved or (checkpoint_every > 0 and epoch % checkpoint_every == 0) or early_stop_triggered
-            metadata = checkpoint_metadata(
-                variant=args.variant,
-                seed=seed,
-                epoch=epoch,
-                best_epoch=best_epoch,
-                best_valid=best_valid,
-                early_stop_counter=bad_epochs,
-                config_hash=cfg_hash,
-                git_commit_value=commit,
-                protocol=protocol,
-                path_radius=args.path_radius,
-                cycle_radius=args.cycle_radius,
-                cache_schema_version=prep_meta.get("cache_schema_version", ""),
-                preprocessing_version=prep_meta.get("preprocessing_version", ""),
-                structural_config_hash=prep_meta.get("structural_config_hash", ""),
-            )
+            last_completed_epoch = epoch
+            metadata = {
+                **expected_identity,
+                "epoch": epoch,
+                "best_epoch": best_epoch,
+                "best_valid": best_valid,
+                "early_stop_counter": bad_epochs,
+                "config_hash": cfg_hash,
+                "K": int(args.path_radius),
+                "R": int(args.cycle_radius),
+                "test_evaluations": 0,
+            }
             if improved:
-                save_training_checkpoint(best_path, model=model, optimizer=optimizer, metadata=metadata)
+                save_training_checkpoint(best_path, model=model, optimizer=optimizer, metadata=metadata, train_generator=train_generator, checkpoint_kind="best")
             if checkpoint_saved:
-                save_training_checkpoint(last_path, model=model, optimizer=optimizer, metadata=metadata)
+                save_training_checkpoint(last_path, model=model, optimizer=optimizer, metadata=metadata, train_generator=train_generator, checkpoint_kind="last")
             seed_epoch_rows.append({
                 "track": args.track,
                 "dataset": "ogbg-molhiv",
@@ -2967,30 +3509,71 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
                 "run_status": "ok" if valid_eval["metric_status"] == "ok" else valid_eval["metric_status"],
                 "error": "",
                 "config_hash": cfg_hash,
+                "training_config_hash": cfg_hash,
+                "run_identity_hash": run_identity.run_identity_hash,
             })
             if early_stop_triggered:
+                stop_reason = "early_stopped"
                 break
+        if bad_epochs >= int(args.early_stopping_patience or 0) and int(args.early_stopping_patience or 0):
+            stop_reason = "early_stopped"
+        elif last_completed_epoch >= int(args.epochs):
+            stop_reason = "max_epoch_reached"
         for epoch_row in seed_epoch_rows:
             epoch_row["is_best_epoch"] = int(epoch_row["epoch"]) == int(best_epoch)
         epoch_rows.extend(seed_epoch_rows)
         if best_state is None and best_path.exists():
-            best_payload = load_training_checkpoint(best_path, variant=args.variant, seed=seed, protocol=protocol, config_hash=cfg_hash)
+            best_payload = load_training_checkpoint(best_path, expected_identity={**expected_identity, "checkpoint_kind": "best"})
             best_state = best_payload["model_state_dict"]
-        if best_state is not None:
+        if best_state is None:
+            raise RuntimeError(f"No validation-best checkpoint available for finalization: {best_path}")
+        finalization = read_json(finalization_path(ckpt_dir)) or {}
+        if finalization.get("test_status") == "test_pending":
+            raise RuntimeError(f"Ambiguous interrupted finalization; test result was not persisted: {finalization_path(ckpt_dir)}")
+        if finalization.get("test_status") in {"test_done", "row_committed", "completed"}:
+            test_eval = {"value": finalization["test_value"], "metric_status": finalization.get("test_metrics", {}).get("metric_status", "ok")}
+            test = float(finalization["test_value"])
+            test_evaluations = int(finalization.get("test_evaluations", 1))
+            final_valid = float(best_valid)
+            inference_time = 0.0
+            final_row_from_journal = finalization.get("final_run_row") if finalization.get("final_run_row") else None
+        else:
             model.load_state_dict(best_state)
-        e0 = time.perf_counter()
-        final_valid_eval = evaluate(model, valid_loader, evaluator, device, split_name="valid", protocol=protocol)
-        eval_time += time.perf_counter() - e0
-        final_valid = float(final_valid_eval["value"])
-        if final_valid_eval["metric_status"] != "ok":
-            metric_status = final_valid_eval["metric_status"]
-        i0 = time.perf_counter()
-        test_eval = evaluate(model, test_loader, evaluator, device, split_name="test", protocol=protocol)
-        test_evaluations += 1
-        test = float(test_eval["value"])
-        if test_eval["metric_status"] != "ok":
-            metric_status = test_eval["metric_status"]
-        inference_time = time.perf_counter() - i0
+            best_digest = file_sha256(best_path)
+            update_finalization(ckpt_dir, {
+                "run_identity_hash": run_identity.run_identity_hash,
+                "best_checkpoint_sha256": best_digest,
+                "best_epoch": int(best_epoch),
+                "best_valid": best_valid,
+                "test_status": "validation_restored",
+                "test_evaluations": 0,
+            })
+            update_finalization(ckpt_dir, {
+                "test_status": "test_pending",
+                "test_started_at": datetime.now().isoformat(timespec="seconds"),
+                "test_evaluations": 0,
+            })
+            e0 = time.perf_counter()
+            final_valid_eval = evaluate(model, valid_loader, evaluator, device, split_name="valid", protocol=protocol)
+            eval_time += time.perf_counter() - e0
+            final_valid = float(final_valid_eval["value"])
+            if final_valid_eval["metric_status"] != "ok":
+                metric_status = final_valid_eval["metric_status"]
+            i0 = time.perf_counter()
+            test_eval = evaluate(model, test_loader, evaluator, device, split_name="test", protocol=protocol)
+            test_evaluations += 1
+            test = float(test_eval["value"])
+            if test_eval["metric_status"] != "ok":
+                metric_status = test_eval["metric_status"]
+            inference_time = time.perf_counter() - i0
+            update_finalization(ckpt_dir, {
+                "test_status": "test_done",
+                "test_evaluations": 1,
+                "test_value": test,
+                "test_metrics": test_eval,
+                "test_finished_at": datetime.now().isoformat(timespec="seconds"),
+            })
+            final_row_from_journal = None
         seed_wall_elapsed = time.perf_counter() - seed_wall_start
         total_wall_time = preprocess_wall_elapsed + seed_wall_elapsed
         run_status = "smoke_metric_undefined" if metric_status != "ok" and args.smoke else "ok"
@@ -2999,7 +3582,15 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
         path_enum_backend = contract.path_support_semantics if contract.use_pathmask else "none"
         cycle_enum_backend = CYCLE_ENUM_BACKEND if contract.use_ccfeat else "none"
         semantics_meta = variant_semantics_metadata(args)
-        rows.append({
+        if final_row_from_journal is not None:
+            rows.append(dict(final_row_from_journal))
+            update_finalization(ckpt_dir, {"test_status": "completed"})
+            continue
+        row = {
+            "runner_schema_version": MOLHIV_RUNNER_SCHEMA_VERSION,
+            "model_schema_version": MOLHIV_MODEL_SCHEMA_VERSION,
+            "checkpoint_schema_version": MOLHIV_CHECKPOINT_SCHEMA_VERSION,
+            "completion_schema_version": MOLHIV_COMPLETION_SCHEMA_VERSION,
             "track": args.track,
             "dataset": "ogbg-molhiv",
             "protocol": protocol,
@@ -3009,6 +3600,8 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "canonical_variant": contract.canonical_name,
             "molhiv_implementation_id": contract.implementation_id,
             "molhiv_implementation_version": contract.implementation_version,
+            "contract_implementation_id": contract.implementation_id,
+            "contract_implementation_version": contract.implementation_version,
             "model_family": contract.model_family,
             "backbone_implementation": contract.backbone_implementation,
             "path_support_semantics": contract.path_support_semantics,
@@ -3030,6 +3623,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "metric_status": metric_status,
             "selection_metric": "valid_rocauc",
             "test_evaluations": test_evaluations,
+            "test_completed": test_evaluations == 1,
             "checkpoint_selection_split": "valid",
             "num_params": parameter_activity["total_trainable_params"],
             "total_trainable_params": parameter_activity["total_trainable_params"],
@@ -3092,7 +3686,21 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "edge_attr_preserved": bool(prep_meta.get("edge_attr_preserved", False)),
             "device": str(device),
             "git_commit": commit,
+            "git_tree_hash": run_identity.source.git_tree_hash,
+            "worktree_dirty": run_identity.source.worktree_dirty,
+            "source_state_digest": run_identity.source.source_state_digest,
+            "training_config_hash": cfg_hash,
+            "code_identity_hash": code_hash,
+            "run_identity_hash": run_identity.run_identity_hash,
             "config_hash": cfg_hash,
+            "checkpoint_dir": str(ckpt_dir.resolve()),
+            "best_checkpoint_sha256": file_sha256(best_path) if best_path.exists() else "",
+            "last_checkpoint_sha256": file_sha256(last_path) if last_path.exists() else "",
+            "epochs_run": last_completed_epoch,
+            "last_completed_epoch": last_completed_epoch,
+            "early_stopped": stop_reason == "early_stopped",
+            "stop_reason": stop_reason,
+            "completion_status": "completed",
             "run_status": run_status,
             "error": "",
             **env_meta,
@@ -3108,7 +3716,59 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             **param_meta,
             **semantics_meta,
             **split_meta,
+        }
+        row_sha = final_row_checksum(row)
+        update_finalization(ckpt_dir, {
+            "test_status": "row_committed",
+            "final_run_row": row,
+            "final_run_row_sha256": row_sha,
         })
+        completion = {
+            "completion_schema_version": MOLHIV_COMPLETION_SCHEMA_VERSION,
+            "status": "completed",
+            "run_identity_hash": run_identity.run_identity_hash,
+            "training_config_hash": cfg_hash,
+            "code_identity_hash": code_hash,
+            "git_commit": commit,
+            "git_tree_hash": run_identity.source.git_tree_hash,
+            "source_state_digest": run_identity.source.source_state_digest,
+            "requested_variant": args.variant,
+            "canonical_variant": contract.canonical_name,
+            "contract_implementation_id": contract.implementation_id,
+            "contract_implementation_version": contract.implementation_version,
+            "seed": int(seed),
+            "protocol": protocol,
+            "epochs_run": last_completed_epoch,
+            "last_completed_epoch": last_completed_epoch,
+            "best_epoch": int(best_epoch),
+            "best_valid": best_valid,
+            "early_stopped": stop_reason == "early_stopped",
+            "stop_reason": stop_reason,
+            "test_evaluations": 1,
+            "test_completed": True,
+            "test_value": test,
+            "test_metrics": test_eval,
+            "final_run_row": row,
+            "final_run_row_sha256": row_sha,
+            "best_checkpoint_path": str(best_path.resolve()),
+            "best_checkpoint_sha256": file_sha256(best_path),
+            "last_checkpoint_path": str(last_path.resolve()) if last_path.exists() else "",
+            "last_checkpoint_sha256": file_sha256(last_path) if last_path.exists() else "",
+            "completed_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        atomic_write_json(completion_path(ckpt_dir), completion)
+        update_finalization(ckpt_dir, {"test_status": "completed"})
+        write_run_state(run_state_file, {
+            "run_identity_hash": run_identity.run_identity_hash,
+            "training_config_hash": cfg_hash,
+            "state": "completed",
+            "last_completed_epoch": last_completed_epoch,
+            "best_epoch": best_epoch,
+            "best_valid": best_valid,
+            "early_stop_counter": bad_epochs,
+            "test_evaluations": 1,
+        })
+        rows.append(row)
     return rows, summarize_rows(rows, summary_scope_for_args(args)), epoch_rows
 
 
@@ -3564,8 +4224,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--early_stopping_patience", type=int, default=0)
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--print_command_matrix", action="store_true")
-    parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--skip_completed", action="store_true")
+    parser.add_argument("--resume", action="store_true", help="Resume only a compatible incomplete run.")
+    parser.add_argument("--skip_completed", action="store_true", help="Reuse a strictly validated completion record; no model/training/test execution.")
+    parser.add_argument("--allow_dirty_worktree", action="store_true", help="Development smoke only; prohibited for official/full performance protocols.")
     parser.add_argument("--limit_graphs", type=int, default=None)
     parser.add_argument("--save_dir", default=str(REPO_ROOT / "results" / "molhiv" / "pilot"))
     parser.add_argument("--log_dir", default=str(REPO_ROOT / "logs" / "molhiv"))
@@ -3585,6 +4246,7 @@ def main() -> int:
     if args.backbone != "GINE":
         raise NotImplementedError("Phase D MolHIV runner currently implements the GINE backbone only.")
     args.molhiv_contract = require_molhiv_contract(args.variant)
+    args.enforce_dirty_worktree_policy = True
     for path in (args.save_dir, args.log_dir, args.data_root):
         Path(path).mkdir(parents=True, exist_ok=True)
     if not args.validate_cache_only:
