@@ -30,15 +30,24 @@ sys.path.insert(0, str(REPO_CODES))
 
 from csgnn.cem_adapters import CCFeatAdapter, HopStratifiedAdapter, NormalizedCCFeatAdapter, NormalizedHopStratifiedAdapter
 from csgnn.cem_preprocessing import CEM_CACHE_SCHEMA_VERSION, PREPROCESSING_VERSION, bfs_hop_edge_index
-from csgnn.cem_variants import CYCLE_ENUM_BACKEND, PATH_ENUM_BACKEND_CP, PATHMASK_BACKEND_BFS, require_variant, variant_metadata
-from csgnn.conv import CSGNNConv, global_add_pool
+from csgnn.cem_variants import CYCLE_ENUM_BACKEND, PATHMASK_BACKEND_BFS
+from csgnn.molhiv_contracts import (
+    MolHIVVariantContract,
+    cc_feature_channels as contract_cc_feature_channels,
+    cc_length_bins as contract_cc_length_bins,
+    contract_metadata,
+    require_molhiv_contract,
+)
 from csgnn.experiment_harness import select_device, set_seed
 from csgnn.experiment_timing import peak_gpu_mem_mb
 from scripts.check_molecular_environment import build_report as build_molecular_environment_report
 
 
 RUN_FIELDS = [
-    "track", "dataset", "protocol", "backbone", "variant", "seed", "split_source",
+    "track", "dataset", "protocol", "backbone", "variant", "requested_variant", "canonical_variant",
+    "molhiv_implementation_id", "molhiv_implementation_version", "model_family", "backbone_implementation",
+    "path_support_semantics", "path_hop_start", "cc_encoding", "cc_length_bins", "structural_placement",
+    "historical_reference", "reconstruction", "seed", "split_source",
     "train_size", "valid_size", "test_size", "metric", "valid_value", "test_value", "best_epoch",
     "metric_status", "selection_metric", "test_evaluations", "checkpoint_selection_split",
     "num_params", "epochs", "batch_size", "lr", "weight_decay", "hidden_dim", "num_layers", "dropout",
@@ -110,15 +119,12 @@ MOLHIV_NUM_GRAPHS = 41127
 STRUCTURAL_CACHE_VARIANTS = {
     "ccfeat_binary_count",
     "ccfeat_binary_count_R6",
-    "ccfeat_binary_R11_paperlike",
     "pathmask_bfs",
     "full_cem_bfs_cc",
-    "legacy_current_full_cem_k3r6_double1hop",
     "full_cem_no_dup1hop",
     "corrected_full_cem",
     "corrected_full_cem_K3_R6",
-    "corrected_full_cem_K3_R11",
-    "paperlike_gin_cc_R11",
+    "reconstruction_gine_cc_lenbin_R11",
 }
 DATASET_NAME = "ogbg-molhiv"
 DATASET_RELEASE = "ogb-1.3.6-ogbg-molhiv"
@@ -169,6 +175,7 @@ def training_config_hash(args: argparse.Namespace) -> str:
         "progress_every",
         "max_wall_minutes",
         "environment_meta",
+        "molhiv_contract",
     }
     payload = {key: value for key, value in vars(args).items() if key not in ignored}
     return stable_hash(payload)
@@ -443,9 +450,12 @@ def canonical_structural_cache_config(
     preprocessing_version: str = PREPROCESSING_VERSION,
     cache_schema_version: int = CEM_CACHE_SCHEMA_VERSION,
 ) -> dict[str, Any]:
-    meta = variant_metadata(variant)
-    cc_length_bins = cc_feature_bins_for_variant(variant, cycle_radius_R)
-    cc_channels = cc_feature_channels_for_variant(variant, cycle_radius_R)
+    contract = require_molhiv_contract(variant)
+    cc_length_bins = cc_feature_bins_for_variant(variant, cycle_radius_R, contract=contract)
+    cc_channels = cc_feature_channels_for_variant(variant, cycle_radius_R, contract=contract)
+    pathmask_backend = PATHMASK_BACKEND_BFS if contract.use_pathmask else "none"
+    path_enum_backend = contract.path_support_semantics if contract.use_pathmask else "none"
+    cycle_enum_backend = CYCLE_ENUM_BACKEND if contract.use_ccfeat else "none"
     return {
         "cache_schema_version": int(cache_schema_version),
         "preprocessing_version": preprocessing_version,
@@ -454,59 +464,63 @@ def canonical_structural_cache_config(
         "variant": variant,
         "path_radius_K": int(path_radius_K),
         "cycle_radius_R": int(cycle_radius_R),
-        "pathmask_backend": meta["pathmask_backend"] if meta["use_pathmask"] else "none",
-        "path_enum_backend": PATH_ENUM_BACKEND_CP if meta["use_pathmask"] else "none",
-        "cycle_enum_backend": CYCLE_ENUM_BACKEND if meta["use_ccfeat"] else "none",
-        "ccfeat_variant": meta["ccfeat_variant"],
+        "pathmask_backend": pathmask_backend,
+        "path_enum_backend": path_enum_backend,
+        "cycle_enum_backend": cycle_enum_backend,
+        "ccfeat_variant": contract.cc_encoding,
         "cc_length_bins": cc_length_bins,
         "cc_feature_channels": cc_channels,
-        "hop_weight_sharing": "shared_by_hop" if meta["use_pathmask"] else "none",
-        "pathmask_hops_start": 2 if meta.get("corrected_pathmask") else (1 if meta["use_pathmask"] else 0),
-        "path_aggregation": "mean" if meta.get("corrected_pathmask") else "sum",
-        "channel_norm": "layernorm" if meta.get("corrected_pathmask") else "none",
-        "structural_normalization_version": "normalized_no_dup1hop_v1" if meta.get("corrected_pathmask") else "legacy_sum_v1",
+        "hop_weight_sharing": "shared_by_hop" if contract.use_pathmask else "none",
+        "pathmask_hops_start": int(contract.path_hop_start),
+        "path_aggregation": contract.path_aggregation,
+        "channel_norm": contract.path_channel_norm,
+        "structural_normalization_version": (
+            "none"
+            if not contract.use_pathmask
+            else ("normalized_no_dup1hop_v1" if not contract.double_count_1hop else "legacy_sum_v1")
+        ),
         "cycle_length_bound": max(3, int(cycle_radius_R)),
         "path_length_bound": int(path_radius_K),
         "source_graph_digest_version": source_graph_digest_version,
     }
 
 
-def cc_feature_bins_for_variant(variant: str, cycle_radius: int) -> list[int]:
-    meta = variant_metadata(variant)
-    if not meta["use_ccfeat"]:
-        return []
-    if meta["ccfeat_variant"] == "binary_R11_paperlike":
-        return list(range(4, 12))
-    return list(range(3, int(cycle_radius) + 1))
+def cc_feature_bins_for_variant(
+    variant: str,
+    cycle_radius: int,
+    contract: MolHIVVariantContract | None = None,
+) -> list[int]:
+    resolved = contract or require_molhiv_contract(variant)
+    return contract_cc_length_bins(resolved, cycle_radius)
 
 
-def cc_feature_channels_for_variant(variant: str, cycle_radius: int) -> list[str]:
-    bins = cc_feature_bins_for_variant(variant, cycle_radius)
-    meta = variant_metadata(variant)
-    if not bins:
-        return []
-    if meta["ccfeat_variant"] == "binary_R11_paperlike":
-        return [f"binary_len_{length}" for length in bins]
-    return [f"binary_len_{length}" for length in bins] + [f"log1p_count_len_{length}" for length in bins]
+def cc_feature_channels_for_variant(
+    variant: str,
+    cycle_radius: int,
+    contract: MolHIVVariantContract | None = None,
+) -> list[str]:
+    resolved = contract or require_molhiv_contract(variant)
+    return contract_cc_feature_channels(resolved, cycle_radius)
 
 
 def variant_semantics_metadata(args: argparse.Namespace) -> dict[str, Any]:
-    meta = variant_metadata(args.variant)
-    corrected = bool(meta.get("corrected_pathmask"))
-    paperlike = bool(meta.get("paperlike_reconstruction"))
-    use_pathmask = bool(meta["use_pathmask"])
+    contract = getattr(args, "molhiv_contract", None) or require_molhiv_contract(args.variant)
+    corrected = contract.model_family == "corrected_gine"
+    use_pathmask = bool(contract.use_pathmask)
+    contract_meta = contract_metadata(contract, cycle_radius=getattr(args, "cycle_radius", 6))
     return {
-        "hop1_source": "original_gine_edge_channel" if corrected else ("original_gine_plus_pathmask_hop1" if use_pathmask else "original_gine_edge_channel"),
-        "pathmask_extra_hops_start": 2 if corrected else (1 if use_pathmask else ""),
-        "double_count_1hop": False if corrected or not use_pathmask else True,
-        "path_aggregation": args.path_aggregation if corrected else ("sum" if use_pathmask else ""),
-        "path_message_norm": args.channel_norm if corrected else ("none" if use_pathmask else ""),
-        "path_gate_init": args.path_gate_init if corrected else "",
-        "cc_gate_init": args.cc_gate_init if meta["use_ccfeat"] and (corrected or paperlike) else "",
-        "channel_norm": args.channel_norm if corrected or paperlike else "",
-        "reproduction_fidelity": "paper_faithful_reconstruction" if paperlike else "",
-        "not_exact_reproduction": True if paperlike else False,
-        "missing_legacy_fields_json": json.dumps(MISSING_LEGACY_FIELDS, sort_keys=True) if paperlike else "",
+        **contract_meta,
+        "hop1_source": "original_gine_edge_channel" if not contract.double_count_1hop else "original_gine_plus_pathmask_hop1",
+        "pathmask_extra_hops_start": contract.path_hop_start if use_pathmask else "",
+        "double_count_1hop": contract.double_count_1hop,
+        "path_aggregation": contract.path_aggregation if use_pathmask else "",
+        "path_message_norm": contract.path_channel_norm if use_pathmask else "",
+        "path_gate_init": args.path_gate_init if corrected and use_pathmask else "",
+        "cc_gate_init": args.cc_gate_init if contract.use_ccfeat and (corrected or contract.reconstruction) else "",
+        "channel_norm": args.channel_norm if corrected or contract.reconstruction else "",
+        "reproduction_fidelity": "explicit_nonexact_reconstruction" if contract.reconstruction else "",
+        "not_exact_reproduction": contract.not_exact_reproduction,
+        "missing_legacy_fields_json": json.dumps(MISSING_LEGACY_FIELDS, sort_keys=True) if contract.reconstruction else "",
     }
 
 
@@ -879,8 +893,8 @@ def paired_delta_ci(rows: list[dict], treatment_variant: str, control_variant: s
 
 
 def variant_uses_structural_cache(variant: str) -> bool:
-    spec = require_variant(variant)
-    return bool(spec.use_pathmask or spec.use_ccfeat)
+    contract = require_molhiv_contract(variant)
+    return bool(contract.use_pathmask or contract.use_ccfeat)
 
 
 def neutral_adapter_num_params(hidden_dim: int, width: int) -> int:
@@ -949,12 +963,15 @@ def prepare_graph(
     variant: str,
     path_radius: int,
     cycle_radius: int,
+    contract: MolHIVVariantContract | None = None,
 ) -> tuple[Data, dict]:
-    spec = require_variant(variant)
+    contract = contract or require_molhiv_contract(variant)
     original_edge_index = data.edge_index.detach().cpu().clone()
     original_edge_attr = data.edge_attr.detach().cpu().clone() if getattr(data, "edge_attr", None) is not None else None
     out = data.clone()
     graph = graph_to_nx(data)
+    cc_bins = cc_feature_bins_for_variant(variant, cycle_radius, contract=contract)
+    cc_channels = cc_feature_channels_for_variant(variant, cycle_radius, contract=contract)
     meta = {
         "num_chordless_cycles": 0,
         "num_cp_support_edges": 0,
@@ -965,20 +982,45 @@ def prepare_graph(
         "preprocess_time_sec": 0.0,
         "edge_index_preserved": True,
         "edge_attr_preserved": True,
+        "path_support_semantics": contract.path_support_semantics,
+        "path_hop_start": contract.path_hop_start,
+        "path_hop_end": int(path_radius) if contract.use_pathmask else 0,
+        "produced_hop_tensors": "",
+        "cc_encoding": contract.cc_encoding,
+        "cc_length_bins": "|".join(str(item) for item in cc_bins),
+        "cc_feature_channels": "|".join(cc_channels),
     }
     total_start = time.perf_counter()
-    if spec.use_pathmask:
+    if contract.use_pathmask:
+        if contract.path_support_semantics not in {"bfs_exact_hops_1_to_K", "bfs_exact_hops_2_to_K"}:
+            raise NotImplementedError(
+                f"MolHIV variant {variant!r} requested unsupported path semantics "
+                f"{contract.path_support_semantics!r}; refusing silent fallback to BFS tensors."
+            )
         path_start = time.perf_counter()
         hops = bfs_hop_edge_index(graph, path_radius)
         meta["path_compile_time_sec"] = time.perf_counter() - path_start
+        selected_hops = {
+            hop: edge_index
+            for hop, edge_index in hops.items()
+            if int(hop) >= int(contract.path_hop_start)
+        }
         for hop, edge_index in hops.items():
+            if hop not in selected_hops:
+                continue
             setattr(out, f"hop_edge_index_{hop}", edge_index)
-        meta["num_cp_support_edges"] = sum(int(edge_index.size(1)) for edge_index in hops.values())
-    if spec.use_ccfeat:
-        if spec.ccfeat_variant == "binary_R11_paperlike":
+        meta["produced_hop_tensors"] = "|".join(str(hop) for hop in sorted(selected_hops))
+        meta["num_cp_support_edges"] = sum(int(edge_index.size(1)) for edge_index in selected_hops.values())
+    if contract.use_ccfeat:
+        if contract.cc_encoding == "cycle_length_4_to_11_binary":
             feat, ncycles, cycle_t, feat_t, cc_edges = paperlike_binary_cycle_features(graph)
-        else:
+        elif contract.cc_encoding == "cycle_length_3_to_R_binary_logcount":
             feat, ncycles, cycle_t, feat_t, cc_edges = chordless_cycle_features(graph, cycle_radius)
+        else:
+            raise NotImplementedError(
+                f"MolHIV variant {variant!r} requested unsupported CC semantics "
+                f"{contract.cc_encoding!r}; refusing silent fallback."
+            )
         out.ccfeat = feat
         meta["num_chordless_cycles"] = ncycles
         meta["cycle_enum_time_sec"] = cycle_t
@@ -1024,6 +1066,12 @@ def v2_artifact_payload(data: Data, prepared: Data, meta: dict, config: dict[str
         "num_cc_support_edges": int(meta.get("num_cc_support_edges", 0)),
         "ccfeat_dim": int(prepared.ccfeat.size(1)) if hasattr(prepared, "ccfeat") else 0,
         "hop_levels_present": hop_levels,
+        "path_support_semantics": meta.get("path_support_semantics", "none"),
+        "path_hop_start": int(meta.get("path_hop_start", 0) or 0),
+        "produced_hop_tensors": meta.get("produced_hop_tensors", ""),
+        "cc_encoding": meta.get("cc_encoding", "none"),
+        "cc_length_bins": meta.get("cc_length_bins", ""),
+        "cc_feature_channels": meta.get("cc_feature_channels", ""),
         "edge_index_preserved": bool(meta.get("edge_index_preserved", False)),
         "edge_attr_preserved": bool(meta.get("edge_attr_preserved", False)),
         "created_git_commit": git_commit(),
@@ -1539,51 +1587,48 @@ class MolHIVGINE(nn.Module):
         channel_norm: str = "layernorm",
         path_gate_init: float = 0.1,
         cc_gate_init: float = 0.1,
+        molhiv_contract: MolHIVVariantContract | None = None,
     ):
         super().__init__()
         self.variant = variant
-        self.spec = require_variant(variant)
+        self.contract = molhiv_contract or require_molhiv_contract(variant)
+        if self.contract.name != variant:
+            raise ValueError(
+                f"MolHIV model contract mismatch: requested variant {variant!r}, "
+                f"contract is for {self.contract.name!r}"
+            )
+        if self.contract.backbone_implementation.lower().find("gin, not gine") >= 0:
+            raise NotImplementedError("MolHIV contracts may not claim literal GIN for this GINE implementation.")
         from ogb.graphproppred.mol_encoder import AtomEncoder, BondEncoder
 
         self.atom_encoder = AtomEncoder(hidden_dim)
         self.bond_encoder = BondEncoder(hidden_dim)
         self.convs = nn.ModuleList()
-        self.csgnn_convs = None
         self.dropout = nn.Dropout(dropout)
-        if variant == "paperlike_csgnn_without_cs":
-            self.csgnn_convs = nn.ModuleList(
-                CSGNNConv(
-                    hidden_dim,
-                    hidden_dim,
-                    k=path_radius,
-                    use_cp=False,
-                    use_cc=False,
-                    stratified_cp=True,
-                    preserve_original_edges=True,
-                )
-                for _ in range(num_layers)
-            )
-        else:
-            for _ in range(num_layers):
-                mlp = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, hidden_dim))
-                self.convs.append(GINEConv(mlp))
-        corrected = bool(self.spec.corrected_pathmask)
-        paperlike = bool(self.spec.paperlike_reconstruction)
+        for _ in range(num_layers):
+            mlp = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, hidden_dim))
+            self.convs.append(GINEConv(mlp))
+        corrected = self.contract.model_family == "corrected_gine"
         self.cc_adapter = None
-        if self.spec.use_ccfeat:
-            if corrected or paperlike:
+        if self.contract.use_ccfeat:
+            if corrected or self.contract.reconstruction:
                 self.cc_adapter = NormalizedCCFeatAdapter(cc_dim, hidden_dim, channel_norm=channel_norm, gate_init=cc_gate_init)
             else:
                 self.cc_adapter = CCFeatAdapter(cc_dim, hidden_dim)
         self.path_adapter = None
-        if self.spec.use_pathmask:
+        if self.contract.use_pathmask:
+            if self.contract.path_support_semantics not in {"bfs_exact_hops_1_to_K", "bfs_exact_hops_2_to_K"}:
+                raise NotImplementedError(
+                    f"MolHIV contract {self.contract.name!r} requests unsupported path semantics "
+                    f"{self.contract.path_support_semantics!r}."
+                )
             if corrected:
                 self.path_adapter = NormalizedHopStratifiedAdapter(
                     hidden_dim,
                     path_radius,
-                    start_hop=2,
-                    aggregation=path_aggregation,
-                    channel_norm=channel_norm,
+                    start_hop=self.contract.path_hop_start,
+                    aggregation=self.contract.path_aggregation,
+                    channel_norm=self.contract.path_channel_norm,
                     gate_init=path_gate_init,
                     share_hop_weights=True,
                 )
@@ -1593,9 +1638,8 @@ class MolHIVGINE(nn.Module):
         neutral_width = choose_neutral_adapter_width(hidden_dim)
         self.parameter_matched = (
             nn.Sequential(nn.Linear(hidden_dim, neutral_width), nn.ReLU(), nn.Linear(neutral_width, hidden_dim))
-            if variant == "parameter_matched_base" else None
+            if self.contract.name == "parameter_matched_base" else None
         )
-        self.paperlike_readout = variant == "paperlike_csgnn_without_cs"
         self.head = nn.Linear(hidden_dim, 1)
 
     def _hop_edges(self, batch: Data) -> dict[int, torch.Tensor]:
@@ -1611,17 +1655,11 @@ class MolHIVGINE(nn.Module):
 
     def forward(self, batch: Data) -> torch.Tensor:
         h = self.atom_encoder(batch.x)
-        if self.csgnn_convs is not None:
-            for conv in self.csgnn_convs:
-                h_next = conv(h, edge_index=batch.edge_index, cp_edges_by_hop=None, cc_membership=None)
-                h = h + h_next if h_next.shape == h.shape else h_next
-                h = self.dropout(torch.relu(h))
-        else:
-            edge_attr = self.bond_encoder(batch.edge_attr)
-            for conv in self.convs:
-                h = conv(h, batch.edge_index, edge_attr)
-                h = torch.relu(h)
-                h = self.dropout(h)
+        edge_attr = self.bond_encoder(batch.edge_attr)
+        for conv in self.convs:
+            h = conv(h, batch.edge_index, edge_attr)
+            h = torch.relu(h)
+            h = self.dropout(h)
         if self.path_adapter is not None:
             h = self.path_adapter(h, self._hop_edges(batch))
         if self.cc_adapter is not None:
@@ -1630,7 +1668,7 @@ class MolHIVGINE(nn.Module):
             h = self.final_channel_norm(h)
         if self.parameter_matched is not None:
             h = h + self.parameter_matched(h)
-        graph_h = global_add_pool(h, batch.batch) if self.paperlike_readout else global_mean_pool(h, batch.batch)
+        graph_h = global_mean_pool(h, batch.batch)
         return self.head(graph_h)
 
 
@@ -1741,6 +1779,8 @@ def is_pilot_run(args: argparse.Namespace) -> bool:
 
 
 def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list[dict]]:
+    contract = getattr(args, "molhiv_contract", None) or require_molhiv_contract(args.variant)
+    args.molhiv_contract = contract
     env_meta = getattr(args, "environment_meta", molecular_environment_metadata(strict=True))
     run_wall_start = time.perf_counter()
     dataset, split, evaluator = load_dataset(args.data_root)
@@ -1816,6 +1856,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             channel_norm=args.channel_norm,
             path_gate_init=args.path_gate_init,
             cc_gate_init=args.cc_gate_init,
+            molhiv_contract=contract,
         ).to(device)
         optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
         seed_wall_start = time.perf_counter()
@@ -1936,11 +1977,10 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
         seed_wall_elapsed = time.perf_counter() - seed_wall_start
         total_wall_time = preprocess_wall_elapsed + seed_wall_elapsed
         run_status = "smoke_metric_undefined" if metric_status != "ok" and args.smoke else "ok"
-        meta = variant_metadata(args.variant)
         param_meta = parameter_match_metadata(model, args.variant)
-        pathmask_backend = meta["pathmask_backend"] if meta["use_pathmask"] else "none"
-        path_enum_backend = PATH_ENUM_BACKEND_CP if meta["use_pathmask"] else "none"
-        cycle_enum_backend = CYCLE_ENUM_BACKEND if meta["use_ccfeat"] else "none"
+        pathmask_backend = PATHMASK_BACKEND_BFS if contract.use_pathmask else "none"
+        path_enum_backend = contract.path_support_semantics if contract.use_pathmask else "none"
+        cycle_enum_backend = CYCLE_ENUM_BACKEND if contract.use_ccfeat else "none"
         semantics_meta = variant_semantics_metadata(args)
         rows.append({
             "track": args.track,
@@ -1948,6 +1988,19 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "protocol": protocol,
             "backbone": args.backbone,
             "variant": args.variant,
+            "requested_variant": args.variant,
+            "canonical_variant": contract.canonical_name,
+            "molhiv_implementation_id": contract.implementation_id,
+            "molhiv_implementation_version": contract.implementation_version,
+            "model_family": contract.model_family,
+            "backbone_implementation": contract.backbone_implementation,
+            "path_support_semantics": contract.path_support_semantics,
+            "path_hop_start": contract.path_hop_start,
+            "cc_encoding": contract.cc_encoding,
+            "cc_length_bins": semantics_meta["cc_length_bins"],
+            "structural_placement": contract.structural_placement,
+            "historical_reference": contract.historical_reference,
+            "reconstruction": contract.reconstruction,
             "seed": seed,
             "split_source": "official_ogb",
             "train_size": len(split_data["train"]),
@@ -2144,6 +2197,8 @@ def write_data_provenance(dataset: PygGraphPropPredDataset, split: dict, data_ro
 
 
 def write_data_pilot(args: argparse.Namespace) -> None:
+    contract = getattr(args, "molhiv_contract", None) or require_molhiv_contract(args.variant)
+    args.molhiv_contract = contract
     dataset, split, evaluator = load_dataset(args.data_root)
     write_data_provenance(dataset, split, Path(args.data_root))
     limited_split = split_indices(split, args.limit_graphs)
@@ -2194,9 +2249,9 @@ def write_data_pilot(args: argparse.Namespace) -> None:
         "preprocessing_failures": meta.get("preprocessing_failures", 0),
         "cache_hit": meta.get("cache_hit", 0),
         "cache_miss": meta.get("cache_miss", 0),
-        "pathmask_backend": variant_metadata(args.variant)["pathmask_backend"] if variant_metadata(args.variant)["use_pathmask"] else "none",
-        "path_enum_backend": PATH_ENUM_BACKEND_CP if variant_metadata(args.variant)["use_pathmask"] else "none",
-        "cycle_enum_backend": CYCLE_ENUM_BACKEND if variant_metadata(args.variant)["use_ccfeat"] else "none",
+        "pathmask_backend": PATHMASK_BACKEND_BFS if contract.use_pathmask else "none",
+        "path_enum_backend": contract.path_support_semantics if contract.use_pathmask else "none",
+        "cycle_enum_backend": CYCLE_ENUM_BACKEND if contract.use_ccfeat else "none",
     }]
     merge_csv_by_key(out / "molhiv_structural_stats.csv", list(structural[0]), structural, ("variant", "limit_graphs"))
 
@@ -2292,8 +2347,8 @@ def planned_cost_manifest_entries(path_radius: int = 3, cycle_radius: int = 6) -
         ("convergence-core-seeds012", ["base", "parameter_matched_base", "full_cem_bfs_cc"], [0, 1, 2], 30, 10, "warm structural cache expected for full_cem_bfs_cc after precompute-pilot-caches"),
         ("convergence-core-v2-seeds012", ["base", "parameter_matched_base", "full_cem_bfs_cc"], [0, 1, 2], 50, 10, "warm V2 structural cache expected for full_cem_bfs_cc; validation-curve audit selected longer budget"),
         ("convergence-components-seeds012", ["base", "ccfeat_binary_count", "pathmask_bfs", "full_cem_bfs_cc"], [0, 1, 2], 30, 10, "warm structural cache expected for structural variants after precompute-pilot-caches"),
-        ("molhiv-parity-integration-seed0", ["current_gine_base", "paperlike_csgnn_without_cs", "paperlike_gin_cc_R11", "corrected_full_cem_K3_R6"], [0], 1, 0, "integration-only parity smoke; structural variants require matching V2 cache"),
-        ("molhiv-parity-pilot-seeds012", ["current_gine_base", "paperlike_csgnn_without_cs", "paperlike_gin_cc_R11", "corrected_full_cem_K3_R6"], [0, 1, 2], 50, 10, "warm V2 cache expected for structural parity variants"),
+        ("molhiv-parity-integration-seed0", [], [], 0, 0, "disabled: misleading or underdetermined semantics"),
+        ("molhiv-parity-pilot-seeds012", [], [], 0, 0, "disabled: misleading or underdetermined semantics"),
     ]
     entries = []
     for mode, variants, seeds, epochs, patience, cache_reuse in modes:
@@ -2412,11 +2467,11 @@ def main() -> int:
     args = parse_args()
     if args.cache_root:
         args.cache_dir = args.cache_root
-    for path in (args.save_dir, args.log_dir, args.cache_dir, args.data_root):
-        Path(path).mkdir(parents=True, exist_ok=True)
     if args.backbone != "GINE":
         raise NotImplementedError("Phase D MolHIV runner currently implements the GINE backbone only.")
-    require_variant(args.variant)
+    args.molhiv_contract = require_molhiv_contract(args.variant)
+    for path in (args.save_dir, args.log_dir, args.cache_dir, args.data_root):
+        Path(path).mkdir(parents=True, exist_ok=True)
     log_path = Path(args.log_dir) / f"molhiv_{args.track}_{args.variant}.log"
     start = time.perf_counter()
     status = "ok"

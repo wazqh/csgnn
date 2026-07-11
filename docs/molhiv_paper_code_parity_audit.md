@@ -179,30 +179,38 @@ python codes/experiments/run_molhiv_legacy_exact.py --variant legacy_csgnn_cc_k1
 
 ## Phase D.6 Implementation Correction
 
-After this audit, the current K=3,R=6 Full CEM implementation was frozen as
-`legacy_current_full_cem_k3r6_double1hop` for audit terminology. Its raw rows
-remain unchanged. The implementation double-counts one-hop neighbors because
-GINE consumes original molecular edges and PathMask hop 1 aggregates the same
-directed support again.
+After this audit, executable MolHIV variants are governed by a MolHIV-specific
+execution contract, not the generic CEM variant registry. Generic registry
+names remain usable by non-MolHIV code, but they are not MolHIV execution
+contracts and cannot silently fall back to implemented backends.
 
-The corrected unified Full CEM family is represented by
+The historical current implementation class is represented by `pathmask_bfs`
+and `full_cem_bfs_cc`. Its raw rows remain unchanged. The implementation
+double-counts one-hop neighbors because GINE consumes original molecular edges
+and PathMask hop 1 aggregates the same directed support again.
+
+The corrected current implementation class is represented by
 `full_cem_no_dup1hop`, `corrected_full_cem`, and
 `corrected_full_cem_K3_R6`. In these variants, the original GINE edge channel is
 the only hop-1 channel. PathMask starts at hop 2, uses mean aggregation by
 default, applies LayerNorm, and initializes path gates to 0.1. CC updates are
 also LayerNorm-normalized and initialized with a 0.1 scalar gate.
 
-The paper-faithful reconstruction labels are deliberately non-exact:
+The explicit non-exact reconstruction class is
+`reconstruction_gine_cc_lenbin_R11`: OGB AtomEncoder/BondEncoder with GINEConv,
+binary cycle participation bins for lengths 4 through 11, and no PathMask. It
+does not claim literal paper GIN. Rows from this variant must carry
+`reproduction_fidelity=explicit_nonexact_reconstruction`,
+`reconstruction=True`, `not_exact_reproduction=True`, and a list of missing
+legacy fields.
 
-- `paperlike_simple_gnn`: closest recoverable plain GIN/GINE baseline.
-- `paperlike_csgnn_without_cs`: generic recovered CSGNN skeleton with CP/CC
-  structural signals disabled.
-- `paperlike_gin_cc_R11`: GIN/GINE-compatible backbone with binary cycle
-  participation bins for lengths 4 through 11 and no PathMask.
+The old labels `paperlike_simple_gnn`, `paperlike_csgnn_without_cs`, and
+`paperlike_gin_cc_R11` are rejected. `paperlike_gin_cc_R11` must be replaced by
+`reconstruction_gine_cc_lenbin_R11` only when the intended experiment is the
+explicit non-exact GINE reconstruction. The old 82.22 result remains
+unrecovered; future runs are not exact reproductions unless the missing
+provenance is recovered.
 
-Rows from paperlike variants must carry
-`reproduction_fidelity=paper_faithful_reconstruction`,
-`not_exact_reproduction=True`, and a list of missing legacy fields. The old
-82.22 result remains unrecovered; future paperlike runs can test a faithful
-hypothesis, but they are not exact reproductions unless the missing provenance
-is recovered.
+Reports must use the provenance classes
+`historical_current_implementation`, `corrected_current_implementation`, and
+`explicit_nonexact_reconstruction`.

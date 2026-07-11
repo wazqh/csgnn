@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import subprocess
+import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -36,6 +37,7 @@ from experiments.run_molhiv import (
 )
 from csgnn.cem_variants import variant_metadata
 from csgnn.cem_adapters import aggregate_mean
+from csgnn.molhiv_contracts import MOLHIV_CONTRACTS, available_molhiv_variants, require_molhiv_contract
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1289,8 +1291,11 @@ def test_direct_test_runner_exit_code_is_nonzero_on_failure():
 def test_corrected_full_cem_starts_extra_hops_at_two_and_preserves_edges():
     data = _mol_graph()
     prepared, meta = prepare_graph(data, graph_id=0, variant="corrected_full_cem_K3_R6", path_radius=3, cycle_radius=6)
-    hop1 = getattr(prepared, "hop_edge_index_1")
-    assert {tuple(edge) for edge in hop1.t().tolist()} == {tuple(edge) for edge in data.edge_index.t().tolist()}
+    assert not hasattr(prepared, "hop_edge_index_1")
+    assert hasattr(prepared, "hop_edge_index_2")
+    assert hasattr(prepared, "hop_edge_index_3")
+    assert meta["path_support_semantics"] == "bfs_exact_hops_2_to_K"
+    assert meta["produced_hop_tensors"] == "2|3"
     assert torch.equal(prepared.edge_index, data.edge_index)
     assert torch.equal(prepared.edge_attr, data.edge_attr)
     assert meta["edge_index_preserved"] is True
@@ -1333,7 +1338,7 @@ def test_corrected_full_cem_uses_original_bond_encoder_once_and_no_hop1_message(
     assert out.shape == (1, 1)
     assert calls["bond"] == 1
     assert model.path_adapter.start_hop == 2
-    assert sorted(model._hop_edges(batch)) == [1, 2, 3]
+    assert sorted(model._hop_edges(batch)) == [2, 3]
 
 
 def test_mean_aggregation_semantics_for_extra_hops():
@@ -1363,7 +1368,7 @@ def test_corrected_path_and_cc_layernorm_gate_initialization():
     assert torch.allclose(torch.sigmoid(model.cc_adapter.gate), torch.tensor(0.1), atol=1e-6)
 
 
-def test_r11_paperlike_binary_feature_dimension_and_bins():
+def test_reconstruction_r11_binary_feature_dimension_and_bins():
     data = Data(
         x=torch.tensor([[6, 0, 0, 0, 0, 0, 0, 0, 0]] * 4, dtype=torch.long),
         edge_index=torch.tensor([[0, 1, 1, 2, 2, 3, 3, 0], [1, 0, 2, 1, 3, 2, 0, 3]], dtype=torch.long),
@@ -1371,33 +1376,269 @@ def test_r11_paperlike_binary_feature_dimension_and_bins():
         y=torch.tensor([[1.0]]),
         num_nodes=4,
     )
-    prepared, meta = prepare_graph(data, graph_id=0, variant="paperlike_gin_cc_R11", path_radius=3, cycle_radius=11)
+    prepared, meta = prepare_graph(data, graph_id=0, variant="reconstruction_gine_cc_lenbin_R11", path_radius=3, cycle_radius=11)
     assert prepared.ccfeat.shape == (4, 8)
     assert torch.all(prepared.ccfeat[:, 0] == 1.0)
     assert torch.all(prepared.ccfeat[:, 1:] == 0.0)
-    assert molhiv.cc_feature_bins_for_variant("paperlike_gin_cc_R11", 11) == [4, 5, 6, 7, 8, 9, 10, 11]
+    assert molhiv.cc_feature_bins_for_variant("reconstruction_gine_cc_lenbin_R11", 11) == [4, 5, 6, 7, 8, 9, 10, 11]
     assert meta["num_chordless_cycles"] == 1
 
 
 def test_r6_and_r11_cache_hashes_differ_for_feature_identity():
     r6 = _v2_config("ccfeat_binary_count_R6", k=3, r=6)
-    r11 = _v2_config("ccfeat_binary_R11_paperlike", k=3, r=11)
+    r11 = _v2_config("reconstruction_gine_cc_lenbin_R11", k=3, r=11)
     assert r6["cc_feature_channels"] != r11["cc_feature_channels"]
     assert molhiv.structural_config_hash(r6) != molhiv.structural_config_hash(r11)
 
 
-def test_paperlike_variants_are_marked_non_exact_with_missing_fields():
+def test_reconstruction_variant_is_marked_non_exact_with_missing_fields():
     args = SimpleNamespace(
-        variant="paperlike_gin_cc_R11",
+        variant="reconstruction_gine_cc_lenbin_R11",
         path_aggregation="mean",
         channel_norm="layernorm",
         path_gate_init=0.1,
         cc_gate_init=0.1,
     )
+    args.molhiv_contract = require_molhiv_contract(args.variant)
     meta = molhiv.variant_semantics_metadata(args)
-    assert meta["reproduction_fidelity"] == "paper_faithful_reconstruction"
+    assert meta["reproduction_fidelity"] == "explicit_nonexact_reconstruction"
     assert meta["not_exact_reproduction"] is True
     assert "exact_molhiv_code_commit" in meta["missing_legacy_fields_json"]
+
+
+def test_every_enabled_molhiv_contract_resolves():
+    expected = {
+        "base",
+        "current_gine_base",
+        "parameter_matched_base",
+        "pathmask_bfs",
+        "ccfeat_binary_count",
+        "ccfeat_binary_count_R6",
+        "full_cem_bfs_cc",
+        "full_cem_no_dup1hop",
+        "corrected_full_cem",
+        "corrected_full_cem_K3_R6",
+        "reconstruction_gine_cc_lenbin_R11",
+    }
+    assert set(available_molhiv_variants()) == expected
+    for name in expected:
+        contract = require_molhiv_contract(name)
+        assert contract.name == name
+        assert contract.training_enabled is True
+
+
+def test_rejected_molhiv_variants_fail_with_no_silent_fallback_message():
+    rejected = [
+        "legacy_csgnn_original",
+        "pathmask_cp_min",
+        "pathmask_cp_all_witness",
+        "pathmask_cp_flat",
+        "full_cem_cp_min_cc",
+        "full_cem_cp_flat_cc",
+        "ccfeat_binary",
+        "ccfeat_count",
+        "random_feature_same_dim",
+        "shuffled_ccfeat",
+        "cycle_basis_feat",
+        "minimum_cycle_basis_feat",
+        "bounded_all_cycle_feat",
+        "base_plus_lstm",
+        "no_lstm",
+        "paperlike_simple_gnn",
+        "paperlike_csgnn_without_cs",
+        "paperlike_gin_cc_R11",
+        "corrected_full_cem_K3_R11",
+        "residual_only",
+    ]
+    for variant in rejected:
+        try:
+            require_molhiv_contract(variant)
+        except NotImplementedError as exc:
+            message = str(exc)
+            assert variant in message
+            assert "Unsupported claimed semantics" in message
+            assert "refuses silent fallback" in message
+        else:
+            raise AssertionError(f"{variant} unexpectedly resolved")
+
+
+def test_rejected_variant_fails_before_dataset_loading():
+    old_argv = sys.argv[:]
+    old_load_dataset = molhiv.load_dataset
+    called = {"load_dataset": False}
+
+    def fail_load_dataset(*args, **kwargs):
+        called["load_dataset"] = True
+        raise AssertionError("dataset loading should not run")
+
+    try:
+        molhiv.load_dataset = fail_load_dataset
+        sys.argv = [
+            "run_molhiv.py",
+            "--track",
+            "unified_cem",
+            "--variant",
+            "pathmask_cp_min",
+            "--backbone",
+            "GINE",
+            "--dry_run",
+        ]
+        try:
+            molhiv.main()
+        except NotImplementedError as exc:
+            assert "pathmask_cp_min" in str(exc)
+            assert "refuses silent fallback" in str(exc)
+        else:
+            raise AssertionError("unsupported variant unexpectedly reached dry_run")
+    finally:
+        sys.argv = old_argv
+        molhiv.load_dataset = old_load_dataset
+    assert called["load_dataset"] is False
+
+
+def test_cp_named_variants_cannot_receive_bfs_support():
+    try:
+        prepare_graph(_mol_graph(), graph_id=0, variant="pathmask_cp_min", path_radius=3, cycle_radius=6)
+    except NotImplementedError as exc:
+        message = str(exc)
+        assert "pathmask_cp_min" in message
+        assert "CP-min" in message
+        assert "refuses silent fallback" in message
+    else:
+        raise AssertionError("CP-named MolHIV variant unexpectedly prepared BFS tensors")
+
+
+def test_legacy_csgnn_original_is_rejected():
+    try:
+        require_molhiv_contract("legacy_csgnn_original")
+    except NotImplementedError as exc:
+        assert "legacy_csgnn_original" in str(exc)
+    else:
+        raise AssertionError("legacy_csgnn_original unexpectedly resolved")
+
+
+def test_paperlike_gin_cc_R11_rejected_with_reconstruction_suggestion():
+    try:
+        require_molhiv_contract("paperlike_gin_cc_R11")
+    except NotImplementedError as exc:
+        message = str(exc)
+        assert "paperlike_gin_cc_R11" in message
+        assert "reconstruction_gine_cc_lenbin_R11" in message
+        assert "refuses silent fallback" in message
+    else:
+        raise AssertionError("paperlike_gin_cc_R11 unexpectedly resolved")
+
+
+def test_paperlike_csgnn_without_cs_rejection_explains_underdetermined_architecture():
+    try:
+        require_molhiv_contract("paperlike_csgnn_without_cs")
+    except NotImplementedError as exc:
+        message = str(exc)
+        assert "underdetermined" in message
+        assert "disabled pending a separately specified experiment" in message
+    else:
+        raise AssertionError("paperlike_csgnn_without_cs unexpectedly resolved")
+
+
+def test_reconstruction_gine_cc_lenbin_R11_reports_and_constructs_gine():
+    contract = require_molhiv_contract("reconstruction_gine_cc_lenbin_R11")
+    assert contract.model_family == "generic_csgnn_reconstruction"
+    assert "GINEConv" in contract.backbone_implementation
+    assert "literal GIN" not in contract.backbone_implementation
+    model = MolHIVGINE(
+        variant="reconstruction_gine_cc_lenbin_R11",
+        hidden_dim=64,
+        num_layers=2,
+        dropout=0.0,
+        path_radius=3,
+        cc_dim=8,
+        molhiv_contract=contract,
+    )
+    assert all(type(conv).__name__ == "GINEConv" for conv in model.convs)
+
+
+def test_base_current_gine_base_canonicalization_is_explicit():
+    base = require_molhiv_contract("base")
+    alias = require_molhiv_contract("current_gine_base")
+    assert base.name == "base"
+    assert base.canonical_name == "base"
+    assert alias.name == "current_gine_base"
+    assert alias.canonical_name == "base"
+    assert alias.implementation_id == base.implementation_id
+
+
+def test_full_cem_bfs_cc_contract_is_historical_and_double_counted():
+    contract = require_molhiv_contract("full_cem_bfs_cc")
+    assert contract.historical_reference is True
+    assert contract.double_count_1hop is True
+    assert contract.path_support_semantics == "bfs_exact_hops_1_to_K"
+
+
+def test_corrected_full_cem_K3_R6_contract_is_no_duplicate():
+    contract = require_molhiv_contract("corrected_full_cem_K3_R6")
+    assert contract.model_family == "corrected_gine"
+    assert contract.double_count_1hop is False
+    assert contract.path_support_semantics == "bfs_exact_hops_2_to_K"
+    assert contract.path_aggregation == "mean"
+    assert contract.path_channel_norm == "layernorm"
+
+
+def test_actual_path_metadata_matches_produced_hop_tensors():
+    prepared, meta = prepare_graph(_mol_graph(), graph_id=0, variant="pathmask_bfs", path_radius=2, cycle_radius=6)
+    produced = sorted(
+        int(name.rsplit("_", 1)[1])
+        for name in prepared.keys()
+        if str(name).startswith("hop_edge_index_")
+    )
+    assert meta["path_support_semantics"] == "bfs_exact_hops_1_to_K"
+    assert meta["path_hop_start"] == 1
+    assert meta["produced_hop_tensors"] == "1|2"
+    assert produced == [1, 2]
+
+
+def test_actual_cc_metadata_matches_produced_feature_dimensions():
+    data = Data(
+        x=torch.tensor([[6, 0, 0, 0, 0, 0, 0, 0, 0]] * 3, dtype=torch.long),
+        edge_index=torch.tensor([[0, 1, 1, 2, 2, 0], [1, 0, 2, 1, 0, 2]], dtype=torch.long),
+        edge_attr=torch.zeros((6, 3), dtype=torch.long),
+        y=torch.tensor([[1.0]]),
+        num_nodes=3,
+    )
+    prepared, meta = prepare_graph(data, graph_id=0, variant="ccfeat_binary_count", path_radius=3, cycle_radius=4)
+    channels = meta["cc_feature_channels"].split("|")
+    assert meta["cc_encoding"] == "cycle_length_3_to_R_binary_logcount"
+    assert meta["cc_length_bins"] == "3|4"
+    assert prepared.ccfeat.size(1) == len(channels) == 4
+
+
+def test_unsupported_lstm_and_residual_variants_cannot_run():
+    for variant in ("base_plus_lstm", "no_lstm", "residual_only"):
+        try:
+            require_molhiv_contract(variant)
+        except NotImplementedError as exc:
+            assert variant in str(exc)
+            assert "refuses silent fallback" in str(exc)
+        else:
+            raise AssertionError(f"{variant} unexpectedly resolved")
+
+
+def test_generic_variant_registry_remains_usable_outside_molhiv_contracts():
+    meta = variant_metadata("pathmask_cp_min")
+    assert meta["use_cp"] is True
+    assert meta["pathmask_backend"] == "cp_min_distance"
+
+
+def test_disabled_shell_modes_return_nonzero_without_python_preflight():
+    for mode in ("legacy-smoke", "molhiv-parity-integration-seed0", "molhiv-parity-pilot-seeds012"):
+        result = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), mode],
+            cwd=str(ROOT),
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode == 3
+        assert "DISABLED: this mode used misleading or underdetermined semantics" in result.stderr
+        assert "CUDA is unavailable" not in result.stderr
 
 
 def test_corrected_channel_diagnostic_is_finite_and_path_scale_sane():
@@ -1445,24 +1686,11 @@ def test_corrected_variant_semantics_metadata_marks_no_double_count():
     assert meta["double_count_1hop"] is False
 
 
-def test_gpu_script_supports_parity_modes_exact_matrix_and_roots():
+def test_gpu_script_disables_parity_modes_explicitly():
     text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
     assert "molhiv-parity-integration-seed0)" in text
     assert "molhiv-parity-pilot-seeds012)" in text
-    integration = text.split("molhiv-parity-integration-seed0)", 1)[1].split("molhiv-parity-pilot-seeds012)", 1)[0]
-    pilot = text.split("molhiv-parity-pilot-seeds012)", 1)[1].split("pilot-seeds012)", 1)[0]
-    expected = "current_gine_base paperlike_csgnn_without_cs paperlike_gin_cc_R11 corrected_full_cem_K3_R6"
-    assert expected in integration
-    assert expected in pilot
-    assert "full_cem_bfs_cc" not in integration
-    assert "full_cem_bfs_cc" not in pilot
-    assert "--seeds 0 --epochs 1" in integration
-    assert "--integration_smoke" in integration
-    assert "results/molhiv/parity_integration_seed0" in integration
-    assert "--seeds 0 1 2" in pilot
-    assert "--epochs 50" in pilot
-    assert "--early_stopping_patience 10" in pilot
-    assert "--convergence_protocol molhiv_parity_pilot" in pilot
-    assert "results/molhiv/parity_pilot_seeds012" in pilot
-    assert "results/molhiv/convergence_core_v2" not in integration
-    assert "results/molhiv/convergence_core_v2" not in pilot
+    assert "legacy-smoke|molhiv-parity-integration-seed0|molhiv-parity-pilot-seeds012)" in text
+    assert text.count("DISABLED: this mode used misleading or underdetermined semantics") >= 4
+    assert "paperlike_csgnn_without_cs" not in text
+    assert "paperlike_gin_cc_R11" not in text
