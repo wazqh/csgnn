@@ -9,7 +9,7 @@ from typing import Iterable
 import networkx as nx
 import torch
 
-from .cem_artifacts import CEMArtifacts, PREPROCESSING_VERSION
+from .cem_artifacts import CEMArtifacts
 from .cem_variants import CYCLE_ENUM_BACKEND, PATH_ENUM_BACKEND_CP, PATHMASK_BACKEND_BFS
 from .preprocessing import (
     DEFAULT_PATH_ENUM_BACKEND,
@@ -17,6 +17,9 @@ from .preprocessing import (
     cycle_pair_support,
     original_edge_index,
 )
+
+CEM_CACHE_SCHEMA_VERSION = 2
+PREPROCESSING_VERSION = "molhiv_cem_v2"
 
 
 def _as_integer_graph(graph: nx.Graph) -> nx.Graph:

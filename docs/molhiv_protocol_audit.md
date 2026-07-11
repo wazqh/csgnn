@@ -86,6 +86,57 @@ training/evaluation section only, so `preprocess_time_sec + train_time_sec`
 could exceed `total_time_sec`. Those rows remain valid smoke-path checks but
 are not final timing records.
 
+## Structural Cache Provenance
+
+The original MolHIV structural cache roots under `cache/molhiv/prepared/` are
+legacy-unversioned. They encode variant/K/R in the path, but path-only
+provenance is insufficient because individual artifacts do not carry the
+structural configuration, graph digest, cache schema, preprocessing version, or
+manifest-level completeness proof. Those roots are preserved for audit only and
+are marked `legacy_unversioned_not_for_official_runs`; convergence and final
+runs must not read them.
+
+Official structural caches use schema V2:
+
+- `CEM_CACHE_SCHEMA_VERSION = 2`
+- `PREPROCESSING_VERSION = "molhiv_cem_v2"`
+- root:
+  `cache/molhiv/prepared_v2/{variant}/K{K}_R{R}/{config_hash}/`
+- manifest: `cache_manifest.json`
+- artifacts: `artifacts/graph_00000000.pt` through
+  `artifacts/graph_00041126.pt`
+
+The V2 `config_hash` is a SHA-256 digest of canonical JSON with sorted keys and
+stable separators. Inputs include dataset, dataset release, variant, K, R,
+PathMask backend, path-enumeration backend, cycle-enumeration backend, CC feature
+variant, hop-weight-sharing mode, path/cycle length bounds, preprocessing
+version, cache schema version, and source-graph-digest version. It excludes
+absolute output paths, timestamps, devices, training seeds, labels, split
+membership, and metrics.
+
+Every artifact records schema/preprocessing version, dataset/release, graph id,
+variant, K/R, backends, config hash, source graph digest, original edge-index
+and edge-attribute digests, node/edge counts, structural support counts,
+`ccfeat_dim`, hop levels present, edge-preservation flags, and creating git
+commit. The payload stores only split-independent structural tensors such as
+`ccfeat` and hop edge indices. It does not store labels, train/valid/test
+membership, model checkpoints, validation metrics, test metrics, or result/log
+paths.
+
+The source graph digest is deterministic over number of nodes, original node
+features, and directed `edge_index` with aligned `edge_attr` in canonical order.
+It is invariant to tensor contiguity and independent of labels or split
+membership, while detecting changed node features, edges, or edge attributes.
+
+Before a structural artifact is treated as a cache hit, the loader validates the
+manifest, config hash, schema version, preprocessing version, dataset/release,
+graph id, current source graph digest, artifact metadata, required tensors, and
+edge-preservation flags. Missing, corrupt, zero-byte, stale, mismatched, extra,
+or incomplete artifacts are not accepted as official cache hits. Valid official
+states are `cold`, `warm`, or `mixed` after V2 validation. `base` and
+`parameter_matched_base` use `cache_state=none` and do not resolve a V2
+structural cache root.
+
 ## Pilot Controls
 
 Pilot summaries use Student-t 95% intervals for `n >= 2`:

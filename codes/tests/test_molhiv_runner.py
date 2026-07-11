@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -46,12 +47,217 @@ def _mol_graph() -> Data:
     return Data(x=x, edge_index=edge_index, edge_attr=edge_attr, y=torch.tensor([[1.0]]), num_nodes=3)
 
 
+class _TinyDataset:
+    def __getitem__(self, idx):
+        data = _mol_graph()
+        data.graph_id = int(idx)
+        return data
+
+
+def _v2_config(variant: str = "full_cem_bfs_cc", k: int = 3, r: int = 6, version: str | None = None) -> dict:
+    kwargs = {}
+    if version is not None:
+        kwargs["preprocessing_version"] = version
+    return molhiv.canonical_structural_cache_config(
+        dataset=molhiv.DATASET_NAME,
+        dataset_release=molhiv.DATASET_RELEASE,
+        variant=variant,
+        path_radius_K=k,
+        cycle_radius_R=r,
+        **kwargs,
+    )
+
+
+def test_v2_config_hash_is_deterministic_and_excludes_runtime_context():
+    config = _v2_config()
+    same = dict(config)
+    same["output_path"] = "/tmp/ignored"
+    same["timestamp"] = "ignored"
+    same["device"] = "cuda"
+    for key in ("output_path", "timestamp", "device"):
+        same.pop(key)
+    assert molhiv.structural_config_hash(config) == molhiv.structural_config_hash(same)
+    assert molhiv.structural_config_hash(config) == molhiv.structural_config_hash(json_roundtrip(config))
+
+
+def json_roundtrip(payload):
+    import json
+
+    return json.loads(json.dumps(payload, sort_keys=True))
+
+
+def test_v2_config_hash_changes_for_structural_identity_inputs():
+    base = _v2_config()
+    assert molhiv.structural_config_hash(base) != molhiv.structural_config_hash(_v2_config(k=2))
+    assert molhiv.structural_config_hash(base) != molhiv.structural_config_hash(_v2_config(r=5))
+    assert molhiv.structural_config_hash(base) != molhiv.structural_config_hash(_v2_config(variant="pathmask_bfs"))
+    assert molhiv.structural_config_hash(base) != molhiv.structural_config_hash(_v2_config(version="molhiv_cem_v_next"))
+
+
+def test_source_graph_digest_is_stable_and_label_independent():
+    data = _mol_graph()
+    clone = data.clone()
+    assert molhiv.source_graph_digest(data) == molhiv.source_graph_digest(clone)
+    clone.y = torch.tensor([[0.0]])
+    assert molhiv.source_graph_digest(data) == molhiv.source_graph_digest(clone)
+    changed_x = data.clone()
+    changed_x.x[0, 0] = 7
+    assert molhiv.source_graph_digest(data) != molhiv.source_graph_digest(changed_x)
+    changed_edge = data.clone()
+    changed_edge.edge_index[0, 0] = 2
+    assert molhiv.source_graph_digest(data) != molhiv.source_graph_digest(changed_edge)
+    changed_attr = data.clone()
+    changed_attr.edge_attr[0, 0] = 1
+    assert molhiv.source_graph_digest(data) != molhiv.source_graph_digest(changed_attr)
+
+
+def _write_one_v2_artifact(root: Path, variant: str = "full_cem_bfs_cc", graph_id: int = 0, k: int = 3, r: int = 6):
+    data = _mol_graph()
+    data.graph_id = int(graph_id)
+    config = _v2_config(variant=variant, k=k, r=r)
+    config_hash = molhiv.structural_config_hash(config)
+    config_root = molhiv.v2_config_root(root, config, config_hash)
+    prepared, meta = prepare_graph(data, graph_id=graph_id, variant=variant, path_radius=k, cycle_radius=r)
+    artifact = molhiv.v2_artifact_payload(data, prepared, meta, config, config_hash, graph_id)
+    artifact_path = molhiv.v2_artifact_path(config_root, graph_id)
+    molhiv.atomic_torch_save(artifact_path, artifact)
+    index_rows = [{
+        "graph_id": graph_id,
+        "file": f"artifacts/graph_{graph_id:08d}.pt",
+        "source_graph_digest": artifact["metadata"]["source_graph_digest"],
+        "config_hash": config_hash,
+    }]
+    totals = {
+        "num_chordless_cycles": artifact["metadata"]["num_chordless_cycles"],
+        "num_cp_support_edges": artifact["metadata"]["num_cp_support_edges"],
+        "num_cc_support_edges": artifact["metadata"]["num_cc_support_edges"],
+    }
+    manifest = molhiv.build_manifest_payload(
+        config=config,
+        config_hash=config_hash,
+        expected_graph_count=1,
+        completed_graph_count=1,
+        artifact_file_count=1,
+        artifact_index_rows=index_rows,
+        totals=Counter(totals),
+        build_status="complete",
+        cache_complete=True,
+        created_git_commit="test",
+        created_timestamp="2026-01-01T00:00:00",
+    )
+    molhiv.atomic_write_json(config_root / "cache_manifest.json", manifest)
+    return data, config, config_hash, config_root, artifact_path
+
+
 def test_official_split_indices_are_disjoint():
     split = {"train": torch.tensor([0, 1]), "valid": torch.tensor([2]), "test": torch.tensor([3])}
     sets = [set(v.tolist()) for v in split.values()]
     assert sets[0].isdisjoint(sets[1])
     assert sets[0].isdisjoint(sets[2])
     assert sets[1].isdisjoint(sets[2])
+
+
+def test_v2_artifact_and_manifest_roundtrip_validates():
+    with tempfile.TemporaryDirectory() as tmp:
+        data, config, config_hash, config_root, artifact_path = _write_one_v2_artifact(Path(tmp))
+        loaded, reason = molhiv.validate_v2_artifact(artifact_path, data, config, config_hash)
+        assert reason == "ok"
+        restored, meta = molhiv.apply_v2_artifact(data, loaded)
+        assert hasattr(restored, "hop_edge_index_1")
+        assert meta["source_graph_digest_validation"] == "ok"
+        validation = molhiv.validate_v2_manifest(
+            config_root=config_root,
+            config=config,
+            config_hash=config_hash,
+            dataset=_TinyDataset(),
+            indices=[0],
+        )
+        assert validation["cache_complete"] is True
+        assert validation["build_status"] == "complete"
+
+
+def test_v2_manifest_missing_incomplete_or_wrong_config_is_rejected():
+    with tempfile.TemporaryDirectory() as tmp:
+        data, config, config_hash, config_root, _ = _write_one_v2_artifact(Path(tmp))
+        missing = molhiv.validate_v2_manifest(
+            config_root=config_root / "missing",
+            config=config,
+            config_hash=config_hash,
+            dataset=_TinyDataset(),
+            indices=[0],
+        )
+        assert missing["cache_state"] == "invalid"
+        manifest_path = config_root / "cache_manifest.json"
+        manifest = json_roundtrip(molhiv.load_manifest(manifest_path)[0])
+        manifest["cache_complete"] = False
+        molhiv.atomic_write_json(manifest_path, manifest)
+        incomplete = molhiv.validate_v2_manifest(config_root=config_root, config=config, config_hash=config_hash, dataset=_TinyDataset(), indices=[0])
+        assert incomplete["cache_complete"] is False
+        manifest["cache_complete"] = True
+        manifest["config_hash"] = "wrong"
+        molhiv.atomic_write_json(manifest_path, manifest)
+        wrong = molhiv.validate_v2_manifest(config_root=config_root, config=config, config_hash=config_hash, dataset=_TinyDataset(), indices=[0])
+        assert wrong["cache_complete"] is False
+
+
+def test_v2_artifact_rejects_wrong_schema_version_preprocessing_and_digest():
+    with tempfile.TemporaryDirectory() as tmp:
+        data, config, config_hash, _, artifact_path = _write_one_v2_artifact(Path(tmp))
+        artifact = torch.load(artifact_path, map_location="cpu", weights_only=False)
+        artifact["metadata"]["artifact_schema_version"] = 1
+        molhiv.atomic_torch_save(artifact_path, artifact)
+        assert molhiv.validate_v2_artifact(artifact_path, data, config, config_hash)[1] == "metadata_mismatch:artifact_schema_version"
+        artifact["metadata"]["artifact_schema_version"] = 2
+        artifact["metadata"]["preprocessing_version"] = "old"
+        molhiv.atomic_torch_save(artifact_path, artifact)
+        assert molhiv.validate_v2_artifact(artifact_path, data, config, config_hash)[1] == "metadata_mismatch:preprocessing_version"
+        artifact["metadata"]["preprocessing_version"] = molhiv.PREPROCESSING_VERSION
+        artifact["metadata"]["source_graph_digest"] = "wrong"
+        molhiv.atomic_torch_save(artifact_path, artifact)
+        assert molhiv.validate_v2_artifact(artifact_path, data, config, config_hash)[1] == "source_graph_digest_mismatch"
+
+
+def test_v2_validation_rejects_missing_corrupt_zero_extra_and_strict_count():
+    with tempfile.TemporaryDirectory() as tmp:
+        _, config, config_hash, config_root, artifact_path = _write_one_v2_artifact(Path(tmp))
+        artifact_path.unlink()
+        missing = molhiv.validate_v2_manifest(config_root=config_root, config=config, config_hash=config_hash, dataset=_TinyDataset(), indices=[0])
+        assert missing["missing_graph_count"] == 1
+        molhiv.atomic_torch_save(artifact_path, {"bad": "shape"})
+        bad = molhiv.validate_v2_manifest(config_root=config_root, config=config, config_hash=config_hash, dataset=_TinyDataset(), indices=[0])
+        assert bad["invalid_artifact_count"] >= 1
+        artifact_path.write_bytes(b"")
+        zero = molhiv.validate_v2_manifest(config_root=config_root, config=config, config_hash=config_hash, dataset=_TinyDataset(), indices=[0])
+        assert zero["zero_byte_count"] == 1
+        artifact_path.write_bytes(b"not a torch file")
+        corrupt = molhiv.validate_v2_manifest(config_root=config_root, config=config, config_hash=config_hash, dataset=_TinyDataset(), indices=[0])
+        assert corrupt["corrupt_count"] == 1
+    with tempfile.TemporaryDirectory() as tmp:
+        _, config, config_hash, config_root, _ = _write_one_v2_artifact(Path(tmp))
+        (config_root / "artifacts" / "graph_00000099.pt").write_bytes(b"x")
+        extra = molhiv.validate_v2_manifest(config_root=config_root, config=config, config_hash=config_hash, dataset=_TinyDataset(), indices=[0])
+        assert extra["extra_graph_count"] == 1
+        strict = molhiv.validate_v2_manifest(config_root=config_root, config=config, config_hash=config_hash, dataset=_TinyDataset(), indices=[0], strict_graph_count=True)
+        assert strict["cache_complete"] is False
+    with tempfile.TemporaryDirectory() as tmp:
+        _, config, config_hash, config_root, artifact_path = _write_one_v2_artifact(Path(tmp))
+        artifact = torch.load(artifact_path, map_location="cpu", weights_only=False)
+        duplicate_path = config_root / "artifacts" / "graph_00000001.pt"
+        molhiv.atomic_torch_save(duplicate_path, artifact)
+        duplicate = molhiv.validate_v2_manifest(config_root=config_root, config=config, config_hash=config_hash, dataset=_TinyDataset(), indices=[0, 1])
+        assert duplicate["duplicate_graph_count"] >= 1
+
+
+def test_atomic_writes_leave_only_final_files():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "payload.json"
+        molhiv.atomic_write_json(path, {"ok": True})
+        assert path.exists()
+        assert not list(Path(tmp).glob("*.tmp.*"))
+        tpath = Path(tmp) / "payload.pt"
+        molhiv.atomic_torch_save(tpath, {"ok": torch.tensor([1])})
+        assert tpath.exists()
+        assert not list(Path(tmp).glob("*.tmp.*"))
 
 
 def test_official_split_sizes_sum_to_total_graph_count():
@@ -434,6 +640,9 @@ def _run_training_with_validation_sequence(valid_values: list[float]):
             integration_smoke=False,
             convergence_pilot=False,
             final_run=False,
+            cache_schema_version=2,
+            force_rebuild_cache=False,
+            validate_cache_only=False,
             early_stopping_patience=0,
             limit_graphs=None,
             smoke_subset_seed=0,
@@ -516,6 +725,12 @@ def test_run_rows_contain_edge_preservation_and_wall_time_metadata():
         "cache_state",
         "cold_preprocess_time_sec",
         "warm_artifact_load_time_sec",
+        "cache_schema_version",
+        "preprocessing_version",
+        "structural_config_hash",
+        "cache_manifest_path",
+        "source_graph_digest_validation",
+        "cache_provenance_status",
         "configuration_selection_source",
         "test_used_for_configuration_selection",
     ):
@@ -629,6 +844,8 @@ def test_non_structural_variants_report_no_cache_state():
             assert meta["cache_hit"] == 0
             assert meta["cache_miss"] == 0
             assert meta["cold_preprocess_time_sec"] == 0.0
+            assert meta["cache_provenance_status"] == "no_structural_cache_for_control"
+            assert meta["cache_manifest_path"] == ""
 
 
 def test_structural_cache_reports_cold_then_warm_without_train_time():
@@ -660,6 +877,24 @@ def test_structural_cache_reports_cold_then_warm_without_train_time():
     assert warm["cache_hit"] == 2
     assert float(warm["cold_preprocess_time_sec"]) == 0.0
     assert float(warm["warm_artifact_load_time_sec"]) >= 0.0
+    assert warm["cache_schema_version"] == 2
+    assert warm["preprocessing_version"] == molhiv.PREPROCESSING_VERSION
+    assert warm["cache_provenance_status"] == "v2_validated"
+
+
+def test_legacy_unversioned_cache_is_not_valid_v2_cache():
+    config = _v2_config("full_cem_bfs_cc")
+    config_hash = molhiv.structural_config_hash(config)
+    legacy_root = ROOT / "cache" / "molhiv" / "prepared" / "full_cem_bfs_cc" / "K3_R6"
+    result = molhiv.validate_v2_manifest(
+        config_root=legacy_root,
+        config=config,
+        config_hash=config_hash,
+        dataset=None,
+        indices=[0],
+    )
+    assert result["cache_state"] == "invalid"
+    assert result["error"] == "missing_manifest"
 
 
 def test_precompute_cache_only_rejects_non_structural_controls():
@@ -680,58 +915,40 @@ def test_precompute_cache_only_rejects_non_structural_controls():
 
 
 def test_precompute_cache_only_does_not_train_or_evaluate_and_reports_counts():
-    class FixtureDataset:
-        def __getitem__(self, idx):
-            return _mol_graph()
-
     split = {"train": torch.tensor([0]), "valid": torch.tensor([1]), "test": torch.tensor([2])}
-    calls = {"prepare": 0}
+    calls = {"load": 0}
 
-    def fake_load_dataset(_root):
-        class Evaluator:
-            def eval(self, payload):
-                raise AssertionError("precompute must not evaluate")
+    def fake_load_dataset(_root, *, with_evaluator=True):
+        calls["load"] += 1
+        assert with_evaluator is False
+        return _TinyDataset(), split, None
 
-        return FixtureDataset(), split, Evaluator()
-
-    def fake_prepare_dataset(dataset, indices, *, variant, path_radius, cycle_radius, cache_dir, smoke=False):
-        calls["prepare"] += 1
-        cache_path = Path(cache_dir) / "prepared" / variant / f"K{path_radius}_R{cycle_radius}"
-        cache_path.mkdir(parents=True, exist_ok=True)
-        for idx in indices:
-            (cache_path / f"graph_{idx}.pt").write_bytes(b"x")
-        return [], {
-            "cache_state": "cold",
-            "cache_hit": 0,
-            "cache_miss": len(indices),
-            "cold_preprocess_time_sec": 1.0,
-            "warm_artifact_load_time_sec": 0.0,
-            "edge_index_preserved": True,
-            "edge_attr_preserved": True,
-        }
-
-    originals = (molhiv.load_dataset, molhiv.prepare_dataset)
+    original = molhiv.load_dataset
     try:
         molhiv.load_dataset = fake_load_dataset
-        molhiv.prepare_dataset = fake_prepare_dataset
         with tempfile.TemporaryDirectory() as tmp:
             args = SimpleNamespace(
                 variant="full_cem_bfs_cc",
                 data_root=tmp,
-                limit_graphs=None,
+                limit_graphs=3,
                 path_radius=3,
                 cycle_radius=6,
                 cache_dir=tmp,
+                cache_schema_version=2,
+                force_rebuild_cache=True,
+                validate_cache_only=False,
                 save_dir=tmp,
             )
             report = molhiv.run_precompute_cache_only(args)
             rows = read_csv(report)
     finally:
-        molhiv.load_dataset, molhiv.prepare_dataset = originals
-    assert calls["prepare"] == 1
+        molhiv.load_dataset = original
+    assert calls["load"] == 1
     assert rows[0]["expected_cache_files"] == "3"
     assert rows[0]["cache_files"] == "3"
     assert rows[0]["cache_complete"] == "True"
+    assert rows[0]["cache_schema_version"] == "2"
+    assert rows[0]["preprocessing_version"] == molhiv.PREPROCESSING_VERSION
     assert rows[0]["run_status"] == "ok"
 
 
@@ -875,15 +1092,21 @@ def test_gpu_script_supports_integration_modes():
 def test_gpu_script_supports_cache_precompute_and_convergence_modes():
     text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
     assert "precompute-pilot-caches)" in text
+    assert "rebuild-pilot-caches-v2)" in text
     assert "convergence-core-seeds012)" in text
     assert "convergence-components-seeds012)" in text
     assert "--precompute_cache_only" in text
+    assert "--force_rebuild_cache" in text
+    assert "--cache_schema_version 2" in text
     assert "--convergence_pilot" in text
     assert "--early_stopping_patience 10" in text
     precompute_section = text.split("precompute-pilot-caches)", 1)[1].split("convergence-core-seeds012)", 1)[0]
     assert "base" not in precompute_section
     assert "parameter_matched_base" not in precompute_section
     assert "ccfeat_binary_count pathmask_bfs full_cem_bfs_cc" in precompute_section
+    rebuild_section = text.split("rebuild-pilot-caches-v2)", 1)[1].split("convergence-core-seeds012)", 1)[0]
+    assert "--device cpu" in rebuild_section
+    assert "ccfeat_binary_count pathmask_bfs full_cem_bfs_cc" in rebuild_section
     core_section = text.split("convergence-core-seeds012)", 1)[1].split("convergence-components-seeds012)", 1)[0]
     component_section = text.split("convergence-components-seeds012)", 1)[1].split("pilot-seeds012)", 1)[0]
     assert "base parameter_matched_base full_cem_bfs_cc" in core_section
@@ -894,6 +1117,8 @@ def test_gpu_script_supports_cache_precompute_and_convergence_modes():
         assert "--early_stopping_patience 10" in section
         assert "--path_radius 3" in section
         assert "--cycle_radius 6" in section
+        assert "--cache_schema_version 2" in section
+        assert "--cache_root /data3/qhu/CSGNN/cache/molhiv" in section
         assert "--device cuda" in section
         assert "--limit_graphs" not in section
 
