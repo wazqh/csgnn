@@ -486,10 +486,81 @@ Future MolHIV reports must distinguish
 unrecovered from repository provenance and should not be claimed as exactly
 reproduced by these labels.
 
+## Phase D.8 Repaired Study Results
+
+Repaired MolHIV result rows now carry explicit `study_id` and
+`comparison_group_id`. `study_id` names one planned protocol and output
+namespace, while `comparison_group_id` names the variants intended for a
+controlled comparison. These values are not inferred from a directory,
+timestamp, result filename, or variant name. Development smoke and cache-only
+operations use `not_applicable` and do not enter performance summaries.
+
+Performance summaries are exact per-variant groups. Seed is the observation
+axis and is not a grouping field; each seed may appear at most once inside one
+exact group. Group identity includes study, comparison group, exact protocol,
+dataset/release/split/evaluator, runner/model schema, implementation and code
+identity, canonical variant, backbone/model fields, structural cache and path/CC
+semantics, optimizer/training fields, validation-selection policy, deterministic
+flags, precision mode, and `training_config_hash`. If a shared
+`training_config_hash` has disagreeing fixed fields, summary generation fails.
+If fixed fields agree but `training_config_hash` differs, rows are not merged.
+
+Cross-variant effects pair treatment and control by
+`study_id`, `comparison_group_id`, and seed. The comparison spec declares a
+single `treatment_axis`; current controlled MolHIV comparisons use
+`treatment_axis=variant`. Variant-axis differences may include requested or
+canonical variant, implementation ID/version, structural feature presence,
+path/CC treatment fields, structural config, preprocessing identity, and
+parameter count. Dataset, split, evaluator, backbone family, hidden dimension,
+layer count, dropout, readout, optimizer/training settings, selection policy,
+runner/model schema, code identity, and seed must match. Every mismatched
+invariant is reported and the pair is rejected.
+
+Validation remains the only decision metric. Per-variant summaries record
+`valid_n`, mean, sample standard deviation, stderr, Student-t 95% CI, min, max,
+`valid_ci_method=student_t`, and `small_sample_warning=True` for `n < 5`.
+Test statistics are computed separately as descriptive fields with
+`test_descriptive_only=True` and
+`test_used_for_configuration_selection=False`; they must not select variants,
+K/R, hidden dimensions, dropout, epoch budget, or Go/No-Go status.
+
+Paired treatment-effect exports are study-specific:
+`<result_root>/<study_id>_paired_effects.csv`. They include per-seed rows and
+aggregate rows for validation effects and descriptive test effects. Validation
+aggregate fields include `valid_paired_n`, `valid_mean_delta`, delta sample
+standard deviation, stderr, Student-t 95% CI, and positive/negative/zero seed
+counts. Test aggregate fields use the `_descriptive` suffix and are marked
+descriptive only. Missing treatment/control seeds are recorded explicitly, and
+duplicate seed observations fail.
+
+Historical v1/v2 raw rows and summaries are not rewritten or assigned repaired
+identities. Rows missing the repaired identity and completion metadata do not
+enter repaired summaries. A future read-only historical import must mark
+`historical_unverified_identity=True` and keep those rows isolated from repaired
+study outputs.
+
+Run-row merging is keyed by `run_identity_hash`. Identical duplicate rows are
+deduplicated, conflicting duplicate identities fail, and a `skipped_completed`
+event reuses the already validated completed row rather than creating a second
+statistical observation.
+
+The cost manifest now uses keyed upserts and three record types:
+`study_plan`, `run_actual`, and `study_actual`. Plans record planned variants,
+seeds, max epochs, command, estimate, creation time, and `status=planned`.
+Run actuals record exact run identity, variant, seed, epochs, wall/train/eval/
+inference time, peak memory, cache state, result row checksum, completion time,
+and `status=completed`. Study actuals record completed/failed/skipped counts,
+actual wall time and GPU hours, result/summary/effect/learning-curve paths, and
+terminal status. Adding a plan does not erase actuals, rerunning updates is
+idempotent, completed records cannot regress to planned, failed records cannot
+become completed without completion evidence, and `skipped_completed` adds no
+new GPU cost.
+
 ## Phase D Files
 
 Files added or modified:
 
+- `codes/csgnn/molhiv_study_results.py`
 - `codes/experiments/run_molhiv.py`
 - `codes/tests/test_molhiv_runner.py`
 - `docs/molhiv_protocol_audit.md`

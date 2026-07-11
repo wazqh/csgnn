@@ -63,6 +63,7 @@ from csgnn.molhiv_run_identity import (
     sha256_hex,
     training_identity,
 )
+from csgnn import molhiv_study_results as study_results
 from csgnn.experiment_harness import select_device, set_seed
 from csgnn.experiment_timing import peak_gpu_mem_mb
 from scripts.check_molecular_environment import build_report as build_molecular_environment_report
@@ -70,15 +71,20 @@ from scripts.check_molecular_environment import build_report as build_molecular_
 
 RUN_FIELDS = [
     "runner_schema_version", "model_schema_version", "checkpoint_schema_version", "completion_schema_version",
-    "track", "dataset", "protocol", "backbone", "variant", "requested_variant", "canonical_variant",
+    "study_id", "comparison_group_id", "treatment_axis",
+    "track", "dataset", "dataset_release", "protocol", "split_protocol", "evaluator",
+    "backbone", "variant", "requested_variant", "canonical_variant",
+    "implementation_id", "implementation_version",
     "molhiv_implementation_id", "molhiv_implementation_version", "model_family", "backbone_implementation",
-    "path_support_semantics", "path_hop_start", "cc_encoding", "cc_length_bins", "structural_placement",
+    "path_support_semantics", "path_hop_start", "cc_encoding", "cc_length_bins", "cc_channels", "structural_placement",
     "historical_reference", "reconstruction", "seed", "split_source",
     "train_size", "valid_size", "test_size", "metric", "valid_value", "test_value", "best_epoch",
     "metric_status", "selection_metric", "test_evaluations", "checkpoint_selection_split",
     "num_params", "total_trainable_params", "active_trainable_params", "inactive_trainable_params",
     "inactive_parameter_names", "parameter_activity_status",
-    "epochs", "batch_size", "lr", "weight_decay", "hidden_dim", "num_layers", "dropout",
+    "epochs", "max_epochs", "early_stopping_patience", "batch_size", "lr", "learning_rate", "weight_decay",
+    "optimizer", "scheduler", "gradient_clipping", "loss", "class_weighting",
+    "hidden_dim", "num_layers", "dropout", "pooling", "readout",
     "path_radius_K", "cycle_radius_R", "pathmask_backend", "path_enum_backend", "cycle_enum_backend",
     "num_chordless_cycles", "num_cp_support_edges", "num_cc_support_edges",
     "path_compile_time_sec", "cycle_enum_time_sec", "feature_build_time_sec", "preprocess_time_sec",
@@ -96,7 +102,7 @@ RUN_FIELDS = [
     "training_config_hash", "code_identity_hash", "run_identity_hash", "config_hash",
     "checkpoint_dir", "best_checkpoint_sha256", "last_checkpoint_sha256",
     "epochs_run", "last_completed_epoch", "early_stopped", "stop_reason",
-    "completion_status", "test_completed",
+    "completion_status", "test_completed", "test_evaluation_policy",
     "contract_implementation_id", "contract_implementation_version",
     "run_status", "error",
     "numpy_version", "rdkit_distribution", "rdkit_version", "ogb_version", "torch_version", "pyg_version",
@@ -115,15 +121,10 @@ RUN_FIELDS = [
     "smoke_train_positive", "smoke_train_negative",
     "smoke_valid_positive", "smoke_valid_negative",
     "smoke_test_positive", "smoke_test_negative",
+    "deterministic_flags", "precision", "amp_mode", "dry_run", "cache_only", "result_row_sha256",
 ]
 
-SUMMARY_FIELDS = [
-    "track", "dataset", "backbone", "variant", "num_runs", "valid_mean", "valid_std",
-    "test_mean", "test_std", "test_stderr", "ci_method", "test_ci95_low", "test_ci95_high",
-    "small_sample_warning",
-    "mean_delta_vs_base", "delta_ci95_low", "delta_ci95_high", "seeds",
-    "path_radius_K", "cycle_radius_R", "run_status",
-]
+SUMMARY_FIELDS = study_results.SUMMARY_FIELDS
 
 EPOCH_FIELDS = [
     "track", "dataset", "protocol", "backbone", "variant", "seed", "epoch",
@@ -148,11 +149,7 @@ CACHE_PRECOMPUTE_FIELDS = [
     "run_status", "error",
 ]
 
-COST_MANIFEST_FIELDS = [
-    "mode", "variants", "seeds", "epochs", "patience", "num_runs",
-    "estimated_gpu_hours", "expected_cache_reuse", "expected_cache_size_mb",
-    "expected_peak_gpu_mem_mb", "command", "status",
-]
+COST_MANIFEST_FIELDS = study_results.COST_MANIFEST_FIELDS
 
 MOLHIV_NUM_GRAPHS = 41127
 STRUCTURAL_CACHE_VARIANTS = {
@@ -2130,7 +2127,7 @@ def ci95_interval(values: list[float]) -> dict[str, Any]:
     }
 
 
-def matched_seed_deltas(rows: list[dict], treatment_variant: str, control_variant: str = "base", metric_field: str = "test_value") -> list[dict]:
+def matched_seed_deltas(rows: list[dict], treatment_variant: str, control_variant: str, metric_field: str) -> list[dict]:
     treatment = {str(row["seed"]): row for row in rows if row.get("variant") == treatment_variant and row.get(metric_field, "") != ""}
     control = {str(row["seed"]): row for row in rows if row.get("variant") == control_variant and row.get(metric_field, "") != ""}
     out = []
@@ -2145,21 +2142,25 @@ def matched_seed_deltas(rows: list[dict], treatment_variant: str, control_varian
     return out
 
 
-def paired_delta_ci(rows: list[dict], treatment_variant: str, control_variant: str = "base", metric_field: str = "test_value") -> dict[str, Any]:
-    deltas = matched_seed_deltas(rows, treatment_variant, control_variant, metric_field)
-    values = [row["delta"] for row in deltas]
-    ci = ci95_interval(values)
-    return {
-        "num_matched_seeds": len(deltas),
-        "mean_delta": ci["mean"],
-        "std_delta": ci["std"],
-        "delta_stderr": ci["stderr"],
-        "ci_method": ci["ci_method"],
-        "delta_ci95_low": ci["ci95_low"],
-        "delta_ci95_high": ci["ci95_high"],
-        "small_sample_warning": ci["small_sample_warning"],
-        "matched_seeds": "|".join(str(row["seed"]) for row in deltas),
-    }
+def paired_delta_ci(
+    rows: list[dict],
+    *,
+    treatment_variant: str,
+    control_variant: str,
+    metric_field: str,
+    study_id: str,
+    comparison_group_id: str,
+    comparison_spec: study_results.MolHIVComparisonSpec,
+) -> dict[str, Any]:
+    return study_results.paired_delta_ci(
+        rows,
+        treatment_variant=treatment_variant,
+        control_variant=control_variant,
+        metric_field=metric_field,
+        study_id=study_id,
+        comparison_group_id=comparison_group_id,
+        comparison_spec=comparison_spec,
+    )
 
 
 def variant_uses_structural_cache(variant: str) -> bool:
@@ -3180,6 +3181,11 @@ def protocol_name(args: argparse.Namespace) -> str:
         return "integration_smoke"
     if args.convergence_pilot:
         return getattr(args, "convergence_protocol", "") or "convergence_pilot"
+    if getattr(args, "study_id", study_results.NOT_APPLICABLE) != study_results.NOT_APPLICABLE:
+        if getattr(args, "final_run", False):
+            return "final"
+        if is_pilot_run(args):
+            return "pilot"
     return "official_ogb_split"
 
 
@@ -3273,7 +3279,18 @@ def validate_epoch_log_for_resume(path: Path, run_identity: MolHIVRunIdentity, c
     return highest
 
 
+def normalize_study_args(args: argparse.Namespace) -> None:
+    if not hasattr(args, "study_id"):
+        args.study_id = study_results.NOT_APPLICABLE
+    if not hasattr(args, "comparison_group_id"):
+        args.comparison_group_id = study_results.NOT_APPLICABLE
+    if not hasattr(args, "treatment_axis"):
+        args.treatment_axis = "variant"
+    study_results.MolHIVComparisonSpec(args.treatment_axis)
+
+
 def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list[dict]]:
+    normalize_study_args(args)
     contract = getattr(args, "molhiv_contract", None) or require_molhiv_contract(args.variant)
     args.molhiv_contract = contract
     env_meta = getattr(args, "environment_meta", molecular_environment_metadata(strict=True))
@@ -3591,13 +3608,21 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "model_schema_version": MOLHIV_MODEL_SCHEMA_VERSION,
             "checkpoint_schema_version": MOLHIV_CHECKPOINT_SCHEMA_VERSION,
             "completion_schema_version": MOLHIV_COMPLETION_SCHEMA_VERSION,
+            "study_id": args.study_id,
+            "comparison_group_id": args.comparison_group_id,
+            "treatment_axis": args.treatment_axis,
             "track": args.track,
             "dataset": "ogbg-molhiv",
+            "dataset_release": DATASET_RELEASE,
             "protocol": protocol,
+            "split_protocol": protocol,
+            "evaluator": "ogbg-molhiv",
             "backbone": args.backbone,
             "variant": args.variant,
             "requested_variant": args.variant,
             "canonical_variant": contract.canonical_name,
+            "implementation_id": contract.implementation_id,
+            "implementation_version": contract.implementation_version,
             "molhiv_implementation_id": contract.implementation_id,
             "molhiv_implementation_version": contract.implementation_version,
             "contract_implementation_id": contract.implementation_id,
@@ -3608,6 +3633,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "path_hop_start": contract.path_hop_start,
             "cc_encoding": contract.cc_encoding,
             "cc_length_bins": semantics_meta["cc_length_bins"],
+            "cc_channels": "|".join(contract_cc_feature_channels(contract, args.cycle_radius)) if contract.use_ccfeat else "",
             "structural_placement": contract.structural_placement,
             "historical_reference": contract.historical_reference,
             "reconstruction": contract.reconstruction,
@@ -3632,12 +3658,22 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "inactive_parameter_names": parameter_activity["inactive_parameter_names"],
             "parameter_activity_status": parameter_activity["parameter_activity_status"],
             "epochs": args.epochs,
+            "max_epochs": args.epochs,
+            "early_stopping_patience": args.early_stopping_patience,
             "batch_size": args.batch_size,
             "lr": args.lr,
+            "learning_rate": args.lr,
             "weight_decay": args.weight_decay,
+            "optimizer": "Adam",
+            "scheduler": "",
+            "gradient_clipping": "",
+            "loss": "BCEWithLogitsLoss",
+            "class_weighting": "",
             "hidden_dim": args.hidden_dim,
             "num_layers": args.num_layers,
             "dropout": args.dropout,
+            "pooling": "global_mean_pool",
+            "readout": "global_mean_pool",
             "path_radius_K": args.path_radius,
             "cycle_radius_R": args.cycle_radius,
             "pathmask_backend": pathmask_backend,
@@ -3701,6 +3737,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "early_stopped": stop_reason == "early_stopped",
             "stop_reason": stop_reason,
             "completion_status": "completed",
+            "test_evaluation_policy": "exactly_once_after_validation_best_restore",
             "run_status": run_status,
             "error": "",
             **env_meta,
@@ -3712,6 +3749,11 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "pilot_only": bool(args.convergence_pilot or is_pilot_run(args)),
             "configuration_selection_source": "validation_curve_audit_v1" if protocol == "convergence_pilot_v2" else "predefined_or_validation",
             "test_used_for_configuration_selection": False,
+            "deterministic_flags": "set_seed",
+            "precision": "float32",
+            "amp_mode": "disabled",
+            "dry_run": False,
+            "cache_only": False,
             **budget_fields,
             **param_meta,
             **semantics_meta,
@@ -3777,42 +3819,8 @@ def truthy(value: Any) -> bool:
 
 
 def row_belongs_to_summary(row: dict, summary_scope: str) -> bool:
-    if row.get("run_status") != "ok":
-        return False
-    protocol = row.get("protocol", "")
-    track = row.get("track", "")
-    if summary_scope == "smoke":
-        return protocol == "smoke" and truthy(row.get("smoke_only", False))
-    if summary_scope == "integration":
-        return protocol == "integration_smoke" and truthy(row.get("integration_smoke", False))
-    if summary_scope == "convergence_pilot":
-        return protocol in {"convergence_pilot", "convergence_pilot_v2", "molhiv_parity_pilot"} and truthy(row.get("pilot_only", False))
-    if summary_scope == "legacy":
-        return track == "legacy_reproduction" and row.get("legacy_fidelity") == "partial"
-    if summary_scope == "final":
-        return (
-            track == "unified_cem"
-            and protocol == "official_ogb_split"
-            and not truthy(row.get("smoke_only", False))
-            and not truthy(row.get("integration_smoke", False))
-            and not truthy(row.get("pilot_only", False))
-            and not truthy(row.get("exclude_from_final_summary", False))
-        )
-    if summary_scope == "pilot":
-        return (
-            track == "unified_cem"
-            and protocol == "official_ogb_split"
-            and not truthy(row.get("smoke_only", False))
-            and not truthy(row.get("integration_smoke", False))
-            and (
-                truthy(row.get("pilot_only", False))
-                or (
-                    row.get("pilot_only", "") == ""
-                    and not truthy(row.get("exclude_from_final_summary", False))
-                )
-            )
-        )
-    raise ValueError(f"Unknown MolHIV summary scope: {summary_scope}")
+    del summary_scope
+    return study_results.summary_eligible(row)
 
 
 def summary_scope_for_args(args: argparse.Namespace) -> str:
@@ -3830,45 +3838,7 @@ def summary_scope_for_args(args: argparse.Namespace) -> str:
 
 
 def summarize_rows(rows: list[dict], summary_scope: str = "pilot") -> list[dict]:
-    usable = [row for row in rows if row_belongs_to_summary(row, summary_scope)]
-    if not usable:
-        return []
-    grouped: dict[tuple, list[dict]] = {}
-    for row in usable:
-        key = (row["track"], row["dataset"], row["backbone"], row["variant"])
-        grouped.setdefault(key, []).append(row)
-    out = []
-    for (track, dataset, backbone, variant), values in grouped.items():
-        valid = [float(row["valid_value"]) for row in values]
-        test = [float(row["test_value"]) for row in values]
-        std = statistics.stdev(test) if len(test) > 1 else 0.0
-        mean = statistics.mean(test)
-        ci = ci95_interval(test)
-        delta = paired_delta_ci(usable, variant, "base") if variant != "base" else {}
-        out.append({
-            "track": track,
-            "dataset": dataset,
-            "backbone": backbone,
-            "variant": variant,
-            "num_runs": len(values),
-            "valid_mean": statistics.mean(valid),
-            "valid_std": statistics.stdev(valid) if len(valid) > 1 else 0.0,
-            "test_mean": mean,
-            "test_std": std,
-            "test_stderr": ci["stderr"],
-            "ci_method": ci["ci_method"],
-            "test_ci95_low": ci["low"],
-            "test_ci95_high": ci["high"],
-            "small_sample_warning": ci["small_sample_warning"],
-            "mean_delta_vs_base": delta.get("mean_delta", ""),
-            "delta_ci95_low": delta.get("delta_ci95_low", ""),
-            "delta_ci95_high": delta.get("delta_ci95_high", ""),
-            "seeds": "|".join(str(row["seed"]) for row in values),
-            "path_radius_K": values[0]["path_radius_K"],
-            "cycle_radius_R": values[0]["cycle_radius_R"],
-            "run_status": "ok",
-        })
-    return out
+    return study_results.summarize_rows(rows, summary_scope)
 
 
 def write_data_provenance(dataset: PygGraphPropPredDataset, split: dict, data_root: Path) -> None:
@@ -4106,52 +4076,43 @@ def run_precompute_cache_only(args: argparse.Namespace) -> Path:
     return out
 
 
-def write_cost_manifest(args: argparse.Namespace, rows: list[dict]) -> None:
-    out = Path(args.save_dir).parents[0] if Path(args.save_dir).name in {"smoke", "integration", "pilot_runs", "legacy", "convergence_core", "convergence_components"} else Path(args.save_dir)
+def cost_manifest_root(args: argparse.Namespace) -> Path:
+    out = Path(args.save_dir).parents[0] if Path(args.save_dir).name in {
+        "smoke", "integration", "pilot_runs", "legacy", "convergence_core", "convergence_core_v2",
+        "convergence_components", "parity_integration_seed0", "parity_pilot_seeds012",
+    } else Path(args.save_dir)
+    return out
+
+
+def mode_for_args(args: argparse.Namespace) -> str:
+    return Path(args.save_dir).name
+
+
+def write_cost_manifest(
+    args: argparse.Namespace,
+    rows: list[dict],
+    *,
+    result_path: Path,
+    summary_path: Path,
+    paired_effect_path: Path | None = None,
+    epoch_path: Path | None = None,
+) -> None:
+    out = cost_manifest_root(args)
     path = out / "phase_d_cost_manifest.csv"
     entries = planned_cost_manifest_entries(args.path_radius, args.cycle_radius)
-    write_csv(path, COST_MANIFEST_FIELDS, entries)
+    entries.extend(study_results.actual_cost_records(
+        rows,
+        mode=mode_for_args(args),
+        result_path=result_path,
+        summary_path=summary_path,
+        paired_effect_path=paired_effect_path,
+        learning_curve_path=epoch_path,
+    ))
+    study_results.upsert_cost_manifest(path, entries)
 
 
 def planned_cost_manifest_entries(path_radius: int = 3, cycle_radius: int = 6) -> list[dict]:
-    modes = [
-        ("convergence-core-seeds012", ["base", "parameter_matched_base", "full_cem_bfs_cc"], [0, 1, 2], 30, 10, "warm structural cache expected for full_cem_bfs_cc after precompute-pilot-caches"),
-        ("convergence-core-v2-seeds012", ["base", "parameter_matched_base", "full_cem_bfs_cc"], [0, 1, 2], 50, 10, "warm V2 structural cache expected for full_cem_bfs_cc; validation-curve audit selected longer budget"),
-        ("convergence-components-seeds012", ["base", "ccfeat_binary_count", "pathmask_bfs", "full_cem_bfs_cc"], [0, 1, 2], 30, 10, "warm structural cache expected for structural variants after precompute-pilot-caches"),
-        ("molhiv-parity-integration-seed0", [], [], 0, 0, "disabled: misleading or underdetermined semantics"),
-        ("molhiv-parity-pilot-seeds012", [], [], 0, 0, "disabled: misleading or underdetermined semantics"),
-    ]
-    entries = []
-    for mode, variants, seeds, epochs, patience, cache_reuse in modes:
-        entries.append({
-            "mode": mode,
-            "variants": "|".join(variants),
-            "seeds": "|".join(str(seed) for seed in seeds),
-            "epochs": epochs,
-            "patience": patience,
-            "num_runs": len(variants) * len(seeds),
-            "estimated_gpu_hours": "from_current_pilot_warm_train_eval_inference_times",
-            "expected_cache_reuse": cache_reuse,
-            "expected_cache_size_mb": "from_cache_precompute_report",
-            "expected_peak_gpu_mem_mb": "from_current_pilot_or_integration_rows",
-            "command": f"bash scripts/run_phase_d_molhiv_gpu.sh {mode}",
-            "status": "planned_not_run",
-        })
-    entries.append({
-        "mode": "precompute-pilot-caches",
-        "variants": "ccfeat_binary_count|pathmask_bfs|full_cem_bfs_cc",
-        "seeds": "",
-        "epochs": 0,
-        "patience": "",
-        "num_runs": 3,
-        "estimated_gpu_hours": "no_training_precompute_only",
-        "expected_cache_reuse": "creates or validates structural caches before convergence pilots",
-        "expected_cache_size_mb": "reported_by_molhiv_cache_precompute_report_csv",
-        "expected_peak_gpu_mem_mb": "minimal_no_optimizer",
-        "command": "bash scripts/run_phase_d_molhiv_gpu.sh precompute-pilot-caches",
-        "status": "planned_not_run",
-    })
-    return entries
+    return study_results.planned_study_records(path_radius, cycle_radius)
 
 
 def command_matrix() -> list[dict]:
@@ -4160,6 +4121,13 @@ def command_matrix() -> list[dict]:
 
 def output_paths(args: argparse.Namespace) -> tuple[Path, Path]:
     save_dir = Path(args.save_dir)
+    study_id = getattr(args, "study_id", study_results.NOT_APPLICABLE)
+    if study_id and study_id != study_results.NOT_APPLICABLE:
+        if args.smoke:
+            return unique_path(save_dir / "molhiv_smoke_runs.csv", args.resume, args.skip_completed), save_dir / "molhiv_smoke_summary.csv"
+        if args.integration_smoke:
+            return unique_path(save_dir / "molhiv_integration_runs.csv", args.resume, args.skip_completed), save_dir / "molhiv_integration_summary.csv"
+        return unique_path(save_dir / f"{study_id}_runs.csv", args.resume, args.skip_completed), save_dir / f"{study_id}_summary.csv"
     if args.smoke:
         return unique_path(save_dir / "molhiv_smoke_runs.csv", args.resume, args.skip_completed), save_dir / "molhiv_smoke_summary.csv"
     if args.integration_smoke:
@@ -4169,6 +4137,15 @@ def output_paths(args: argparse.Namespace) -> tuple[Path, Path]:
     if args.convergence_pilot:
         return unique_path(save_dir / "molhiv_convergence_pilot_runs.csv", args.resume, args.skip_completed), save_dir / "molhiv_convergence_pilot_summary.csv"
     return unique_path(save_dir / "molhiv_pilot_runs.csv", args.resume, args.skip_completed), save_dir / "molhiv_pilot_summary.csv"
+
+
+def paired_effect_output_path(args: argparse.Namespace) -> Path | None:
+    study_id = getattr(args, "study_id", study_results.NOT_APPLICABLE)
+    if not study_id or study_id == study_results.NOT_APPLICABLE:
+        return None
+    if args.smoke or args.integration_smoke or args.track == "legacy_reproduction":
+        return None
+    return Path(args.save_dir) / f"{study_id}_paired_effects.csv"
 
 
 def learning_curve_path(args: argparse.Namespace, runs_path: Path) -> Path:
@@ -4185,6 +4162,9 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Official ogbg-molhiv legacy and unified CEM runner.")
     parser.add_argument("--track", choices=["legacy_reproduction", "unified_cem"], required=True)
     parser.add_argument("--variant", required=True)
+    parser.add_argument("--study_id", default=study_results.NOT_APPLICABLE)
+    parser.add_argument("--comparison_group_id", default=study_results.NOT_APPLICABLE)
+    parser.add_argument("--treatment_axis", choices=sorted(study_results.ALLOWED_TREATMENT_AXES), default="variant")
     parser.add_argument("--backbone", default="GINE")
     parser.add_argument("--path_radius", type=int, default=3)
     parser.add_argument("--cycle_radius", type=int, default=6)
@@ -4279,17 +4259,26 @@ def main() -> int:
         rows, summary, epoch_rows = run_training(args)
         runs_path, summary_path = output_paths(args)
         existing = read_csv(runs_path) if (args.resume or args.skip_completed) else []
-        seen = {(row.get("track"), row.get("variant"), row.get("seed"), row.get("config_hash")) for row in existing}
-        merged = existing + [row for row in rows if (row.get("track"), row.get("variant"), str(row.get("seed")), row.get("config_hash")) not in seen]
+        merged = study_results.merge_run_rows_by_identity(existing + rows)
         write_csv(runs_path, RUN_FIELDS, merged)
         write_csv(summary_path, SUMMARY_FIELDS, summarize_rows(merged, summary_scope_for_args(args)))
+        paired_path = paired_effect_output_path(args)
+        if paired_path is not None:
+            effect_rows = study_results.paired_effect_rows(
+                merged,
+                study_results.MolHIVComparisonSpec(args.treatment_axis),
+            )
+            study_results.atomic_write_csv(paired_path, study_results.PAIRED_EFFECT_FIELDS, effect_rows)
+        epoch_path = None
         if epoch_rows:
             epoch_path = learning_curve_path(args, runs_path)
             merge_epoch_rows(epoch_path, epoch_rows)
-        write_cost_manifest(args, rows)
+        write_cost_manifest(args, rows, result_path=runs_path, summary_path=summary_path, paired_effect_path=paired_path, epoch_path=epoch_path)
         print(f"runs={runs_path}")
         print(f"summary={summary_path}")
-        print(f"cost_manifest={Path(args.save_dir).parents[0] / 'phase_d_cost_manifest.csv'}")
+        if paired_path is not None:
+            print(f"paired_effects={paired_path}")
+        print(f"cost_manifest={cost_manifest_root(args) / 'phase_d_cost_manifest.csv'}")
     except Exception as exc:
         status = "error"
         error = repr(exc)

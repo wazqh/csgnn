@@ -307,3 +307,52 @@ forward semantics, adapter numerical behavior, optimizer, epoch budget, split,
 evaluator, checkpoint/resume behavior, or result summary logic. It also does
 not authorize corrected or reconstruction performance runs, full 41,127-graph
 V3 preprocessing, or seed-0 integration cache construction.
+
+## Phase D.8 Study-Result Isolation
+
+Repaired MolHIV summaries now require explicit `study_id` and
+`comparison_group_id`. The study ID is the output namespace for one planned
+protocol, and the comparison group identifies variants intended for a controlled
+matched-seed comparison. These identifiers are not inferred from filenames,
+directories, timestamps, or variant names. Smoke, cache-only, dry-run, disabled,
+and historical identity-missing rows use `not_applicable` or remain unverified
+and do not enter repaired performance summaries.
+
+Per-variant summaries group by exact study, protocol, dataset/release/split,
+evaluator, runner/model schema, implementation identity, code identity,
+canonical variant, model/backbone settings, structural cache and path/CC
+semantics, training hyperparameters, validation-selection policy,
+deterministic/precision settings, and `training_config_hash`. Seeds are
+observations, not grouping keys. Equal training hashes with disagreeing fixed
+fields are integrity errors; equal fixed fields with different training hashes
+remain separate groups.
+
+Cross-variant treatment effects pair rows only by the same `study_id`,
+`comparison_group_id`, and seed, then validate invariant fields. The comparison
+spec declares `treatment_axis`; current controlled comparisons use
+`variant`. Allowed variant-axis differences are limited to variant and
+implementation identity, structural feature/treatment fields, structural config,
+preprocessing identity, and parameter count. Dataset, split, evaluator,
+backbone family, hidden dimension, layers, dropout, readout, training settings,
+selection policy, schemas, code identity, and seed must match, or the pair is
+rejected with every mismatched field reported.
+
+Validation is the sole decision metric. Summaries record validation n, mean,
+sample standard deviation, stderr, Student-t 95% CI, min, max, CI method, and
+small-sample warning. Test fields are separately named, descriptive only, and
+carry `test_used_for_configuration_selection=False`. Paired validation effects
+use `valid_*` delta fields; paired test effects use `_descriptive` fields and
+must not feed Go/No-Go helpers.
+
+Repaired outputs are study-specific: `<study_id>_summary.csv` and
+`<study_id>_paired_effects.csv`. Historical v1/v2 outputs are not overwritten,
+not backfilled with repaired IDs, and not compared automatically with repaired
+runs. `skipped_completed` reuses a validated completed row and cannot create a
+second statistical observation.
+
+Cost accounting is separated into `study_plan`, `run_actual`, and
+`study_actual` records. Manifest updates are atomic, keyed upserts. Adding a
+plan preserves actual records, completing a run or study updates only the exact
+key, reruns are idempotent, completed rows cannot regress to planned, failed
+rows require valid completion evidence before becoming completed, and skipped
+completed runs add zero new GPU cost.

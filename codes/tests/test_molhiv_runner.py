@@ -15,6 +15,7 @@ import torch
 from torch_geometric.data import Data
 
 import experiments.run_molhiv as molhiv
+from csgnn import molhiv_study_results as study_results
 from experiments.run_molhiv import (
     build_class_aware_smoke_split,
     paired_delta_ci,
@@ -1718,18 +1719,26 @@ def test_empty_ci_is_undefined():
 
 def test_paired_delta_ci_uses_matched_seed_rows_and_excludes_unmatched():
     rows = [
-        {"variant": "base", "seed": 0, "test_value": 0.60},
-        {"variant": "base", "seed": 1, "test_value": 0.70},
-        {"variant": "base", "seed": 9, "test_value": 0.99},
-        {"variant": "full_cem_bfs_cc", "seed": 0, "test_value": 0.65},
-        {"variant": "full_cem_bfs_cc", "seed": 1, "test_value": 0.80},
-        {"variant": "full_cem_bfs_cc", "seed": 2, "test_value": 0.95},
+        _summary_row("convergence_pilot_v2", canonical_variant="base", variant="base", seed=0, valid_value=0.50, test_value=0.60, run_identity_hash="run-base-0"),
+        _summary_row("convergence_pilot_v2", canonical_variant="base", variant="base", seed=1, valid_value=0.60, test_value=0.70, run_identity_hash="run-base-1"),
+        _summary_row("convergence_pilot_v2", canonical_variant="base", variant="base", seed=9, valid_value=0.90, test_value=0.99, run_identity_hash="run-base-9"),
+        _summary_row("convergence_pilot_v2", canonical_variant="full_cem_bfs_cc", variant="full_cem_bfs_cc", seed=0, valid_value=0.55, test_value=0.65, run_identity_hash="run-cem-0", training_config_hash="hash-cem"),
+        _summary_row("convergence_pilot_v2", canonical_variant="full_cem_bfs_cc", variant="full_cem_bfs_cc", seed=1, valid_value=0.68, test_value=0.80, run_identity_hash="run-cem-1", training_config_hash="hash-cem"),
+        _summary_row("convergence_pilot_v2", canonical_variant="full_cem_bfs_cc", variant="full_cem_bfs_cc", seed=2, valid_value=0.85, test_value=0.95, run_identity_hash="run-cem-2", training_config_hash="hash-cem"),
     ]
-    delta = paired_delta_ci(rows, "full_cem_bfs_cc", "base")
+    delta = paired_delta_ci(
+        rows,
+        treatment_variant="full_cem_bfs_cc",
+        control_variant="base",
+        metric_field="test_value",
+        study_id="study-v2",
+        comparison_group_id="group-v2",
+        comparison_spec=study_results.MolHIVComparisonSpec("variant"),
+    )
     assert delta["matched_seeds"] == "0|1"
-    assert math.isclose(delta["mean_delta"], 0.075)
-    assert delta["ci_method"] == "student_t"
-    assert delta["delta_ci95_high"] != ""
+    assert math.isclose(delta["test_mean_delta_descriptive"], 0.075)
+    assert delta["test_ci_method"] == "student_t"
+    assert delta["test_delta_ci95_high_descriptive"] != ""
 
 
 def test_prepare_dataset_reports_edge_preservation_booleans():
@@ -1892,7 +1901,8 @@ def test_cost_manifest_entries_cover_planned_convergence_modes():
     assert core["epochs"] == 30
     assert core["patience"] == 10
     assert core["num_runs"] == 9
-    assert core["status"] == "planned_not_run"
+    assert core["record_type"] == "study_plan"
+    assert core["status"] == "planned"
     v2 = next(entry for entry in entries if entry["mode"] == "convergence-core-v2-seeds012")
     assert v2["variants"] == "base|parameter_matched_base|full_cem_bfs_cc"
     assert v2["seeds"] == "0|1|2"
@@ -1919,21 +1929,94 @@ def test_integration_smoke_rows_are_excluded_from_final_summary():
 
 
 def _summary_row(protocol: str, **overrides) -> dict:
+    seed = overrides.get("seed", 0)
+    variant = overrides.get("variant", overrides.get("canonical_variant", "base"))
+    canonical_variant = overrides.get("canonical_variant", variant)
+    training_hash = overrides.get("training_config_hash", f"hash-{protocol}-{canonical_variant}")
     row = {
+        "study_id": "study-v2",
+        "comparison_group_id": "group-v2",
+        "treatment_axis": "variant",
         "track": "unified_cem",
         "dataset": "ogbg-molhiv",
+        "dataset_release": "ogb-1.3.6-ogbg-molhiv",
         "protocol": protocol,
+        "split_protocol": protocol,
+        "evaluator": "ogbg-molhiv",
+        "runner_schema_version": 2,
+        "model_schema_version": 2,
+        "contract_implementation_id": "impl-current",
+        "contract_implementation_version": "contracts-v2",
+        "implementation_id": "impl-current",
+        "implementation_version": "contracts-v2",
+        "code_identity_hash": "code-v2",
         "backbone": "GINE",
-        "variant": "base",
-        "seed": 0,
+        "canonical_variant": canonical_variant,
+        "variant": variant,
+        "requested_variant": variant,
+        "model_family": "current_gine",
+        "backbone_implementation": "GINE",
+        "seed": seed,
         "valid_value": 0.5,
         "test_value": 0.5,
+        "completion_status": "completed",
+        "test_completed": True,
+        "test_evaluations": 1,
         "smoke_only": False,
         "integration_smoke": False,
         "pilot_only": False,
         "exclude_from_final_summary": False,
         "path_radius_K": 3,
         "cycle_radius_R": 6,
+        "path_support_semantics": "none",
+        "path_hop_start": "",
+        "path_hop_end": "",
+        "cc_encoding": "none",
+        "cc_length_bins": "",
+        "cc_channels": "",
+        "cache_schema_version": "",
+        "preprocessing_version": "",
+        "preprocessing_id": "none",
+        "structural_config_hash": "structure-none",
+        "train_size": 32901,
+        "valid_size": 4113,
+        "test_size": 4113,
+        "hidden_dim": 64,
+        "num_layers": 3,
+        "dropout": 0.0,
+        "readout": "global_mean_pool",
+        "epochs": 50,
+        "max_epochs": 50,
+        "early_stopping_patience": 10,
+        "batch_size": 32,
+        "lr": 0.001,
+        "learning_rate": 0.001,
+        "weight_decay": 0.0,
+        "optimizer": "Adam",
+        "scheduler": "",
+        "gradient_clipping": "",
+        "loss": "BCEWithLogitsLoss",
+        "class_weighting": "",
+        "selection_metric": "valid_rocauc",
+        "checkpoint_selection_split": "valid",
+        "test_evaluation_policy": "exactly_once_after_validation_best_restore",
+        "test_used_for_configuration_selection": False,
+        "deterministic_flags": "set_seed",
+        "precision": "float32",
+        "amp_mode": "disabled",
+        "training_config_hash": training_hash,
+        "run_identity_hash": f"run-{protocol}-{canonical_variant}-{seed}",
+        "best_epoch": 3,
+        "epochs_run": 5,
+        "early_stopped": False,
+        "stop_reason": "max_epoch_reached",
+        "train_time_sec": 1.0,
+        "eval_time_sec": 0.5,
+        "inference_time_sec": 0.25,
+        "total_wall_time_sec": 2.0,
+        "peak_gpu_mem_mb": 10.0,
+        "cache_state": "none",
+        "cache_scope": "none",
         "run_status": "ok",
     }
     row.update(overrides)
@@ -1943,26 +2026,281 @@ def _summary_row(protocol: str, **overrides) -> dict:
 def test_protocol_summary_boundaries_are_explicit():
     smoke = _summary_row("smoke", smoke_only=True, exclude_from_final_summary=True)
     integration = _summary_row("integration_smoke", smoke_only=True, integration_smoke=True, exclude_from_final_summary=True)
-    pilot = _summary_row("official_ogb_split", pilot_only=True, exclude_from_final_summary=True)
+    pilot = _summary_row("pilot", pilot_only=True, exclude_from_final_summary=True)
     convergence = _summary_row("convergence_pilot", pilot_only=True, exclude_from_final_summary=True)
     convergence_v2 = _summary_row("convergence_pilot_v2", pilot_only=True, exclude_from_final_summary=True)
     legacy = _summary_row("official_ogb_split", track="legacy_reproduction", legacy_fidelity="partial")
-    final = _summary_row("official_ogb_split", seed=1, pilot_only=False, exclude_from_final_summary=False)
-    assert summarize_rows([smoke], "smoke")
-    assert summarize_rows([smoke], "pilot") == []
-    assert summarize_rows([integration], "integration")
-    assert summarize_rows([integration], "pilot") == []
+    final = _summary_row("final", seed=1, pilot_only=False, exclude_from_final_summary=False, run_identity_hash="run-base-final")
+    assert summarize_rows([smoke], "smoke") == []
+    assert summarize_rows([integration], "integration") == []
     assert summarize_rows([pilot], "pilot")
-    assert summarize_rows([pilot], "final") == []
     assert summarize_rows([convergence], "convergence_pilot")
-    assert summarize_rows([convergence], "pilot") == []
     assert summarize_rows([convergence_v2], "convergence_pilot")
-    assert summarize_rows([convergence_v2], "pilot") == []
-    assert summarize_rows([convergence_v2], "final") == []
-    assert summarize_rows([legacy], "legacy")
-    assert summarize_rows([legacy], "pilot") == []
+    assert summarize_rows([legacy], "legacy") == []
     assert summarize_rows([final], "final")
-    assert summarize_rows([final], "pilot") == []
+    protocols = {row["protocol"] for row in summarize_rows([pilot, convergence, convergence_v2, final])}
+    assert protocols == {"pilot", "convergence_pilot", "convergence_pilot_v2", "final"}
+
+
+def test_exact_summary_grouping_rejects_mixing_and_bad_observations():
+    seed0 = _summary_row("convergence_pilot_v2", seed=0, valid_value=0.6, test_value=0.7)
+    seed1 = _summary_row("convergence_pilot_v2", seed=1, valid_value=0.8, test_value=0.9, run_identity_hash="run-v2-base-1")
+    grouped = summarize_rows([seed0, seed1])
+    assert len(grouped) == 1
+    assert grouped[0]["seed_count"] == 2
+    assert grouped[0]["seed_values"] == "0|1"
+
+    different_protocol = _summary_row(
+        "convergence_pilot",
+        seed=0,
+        training_config_hash="hash-base-v1",
+        run_identity_hash="run-v1-base-0",
+    )
+    different_hash = _summary_row(
+        "convergence_pilot_v2",
+        seed=0,
+        training_config_hash="hash-base-50epoch",
+        max_epochs=50,
+        epochs=50,
+        run_identity_hash="run-v2-base-50",
+    )
+    different_impl = _summary_row(
+        "convergence_pilot_v2",
+        seed=0,
+        contract_implementation_version="contracts-v3",
+        implementation_version="contracts-v3",
+        training_config_hash="hash-base-impl-v3",
+        run_identity_hash="run-v2-base-impl",
+    )
+    different_code = _summary_row(
+        "convergence_pilot_v2",
+        seed=0,
+        code_identity_hash="code-v3",
+        training_config_hash="hash-base-code-v3",
+        run_identity_hash="run-v2-base-code",
+    )
+    different_radius = _summary_row(
+        "convergence_pilot_v2",
+        seed=0,
+        path_hop_end=4,
+        structural_config_hash="structure-k4",
+        training_config_hash="hash-base-k4",
+        run_identity_hash="run-v2-base-k4",
+    )
+    assert len(summarize_rows([seed0, different_protocol, different_hash, different_impl, different_code, different_radius])) == 6
+
+    smoke = _summary_row("smoke", smoke_only=True)
+    cache_only = _summary_row("pilot", cache_only=True, run_identity_hash="run-cache")
+    incomplete = _summary_row("pilot", completion_status="training", run_identity_hash="run-incomplete")
+    historical = _summary_row("pilot", study_id="", comparison_group_id="", run_identity_hash="run-historical")
+    assert summarize_rows([smoke, cache_only, incomplete, historical]) == []
+
+    skipped = dict(seed0)
+    skipped["run_status"] = "skipped_completed"
+    skipped_group = summarize_rows([seed0, skipped])
+    assert skipped_group[0]["seed_count"] == 1
+
+    duplicate_seed = _summary_row("convergence_pilot_v2", seed=0, run_identity_hash="run-duplicate-seed")
+    try:
+        summarize_rows([seed0, duplicate_seed])
+    except ValueError as exc:
+        assert "Duplicate seed=0" in str(exc)
+    else:
+        raise AssertionError("duplicate seed inside exact group should fail")
+
+    hash_disagreement = _summary_row(
+        "convergence_pilot_v2",
+        seed=1,
+        training_config_hash=seed0["training_config_hash"],
+        max_epochs=30,
+        epochs=30,
+        run_identity_hash="run-hash-disagreement",
+    )
+    try:
+        summarize_rows([seed0, hash_disagreement])
+    except ValueError as exc:
+        assert "fixed fields disagree" in str(exc)
+        assert "max_epochs" in str(exc)
+    else:
+        raise AssertionError("same training hash with fixed-field disagreement should fail")
+
+
+def test_validation_and_test_statistics_are_separate_student_t_outputs():
+    rows = [
+        _summary_row("convergence_pilot_v2", seed=0, valid_value=0.5, test_value=0.2, run_identity_hash="stats-0"),
+        _summary_row("convergence_pilot_v2", seed=1, valid_value=0.7, test_value=0.4, run_identity_hash="stats-1"),
+        _summary_row("convergence_pilot_v2", seed=2, valid_value=0.9, test_value=1.0, run_identity_hash="stats-2"),
+    ]
+    summary = summarize_rows(rows)[0]
+    assert math.isclose(summary["valid_mean"], 0.7)
+    assert math.isclose(summary["test_mean"], 0.5333333333333333)
+    assert summary["valid_ci_method"] == "student_t"
+    assert summary["test_ci_method"] == "student_t"
+    assert math.isclose(summary["valid_ci95_low"], 0.2031724576556453, rel_tol=1e-9)
+    assert math.isclose(summary["valid_ci95_high"], 1.1968275423443546, rel_tol=1e-9)
+    assert summary["small_sample_warning"] is True
+    assert summary["test_descriptive_only"] is True
+    assert summary["test_used_for_configuration_selection"] is False
+    assert "mean_delta_vs_base" not in summary
+
+    one = summarize_rows([_summary_row("pilot", valid_value=0.6, test_value=0.8, run_identity_hash="one")])[0]
+    assert one["valid_n"] == 1
+    assert one["valid_std"] == ""
+    assert one["valid_ci95_low"] == ""
+    assert one["small_sample_warning"] is True
+
+
+def test_paired_effects_require_explicit_metric_and_validate_invariants():
+    rows = [
+        _summary_row("convergence_pilot_v2", canonical_variant="base", variant="base", seed=0, valid_value=0.50, test_value=0.60, run_identity_hash="pair-base-0"),
+        _summary_row("convergence_pilot_v2", canonical_variant="base", variant="base", seed=1, valid_value=0.70, test_value=0.80, run_identity_hash="pair-base-1"),
+        _summary_row("convergence_pilot_v2", canonical_variant="full_cem_bfs_cc", variant="full_cem_bfs_cc", seed=0, valid_value=0.55, test_value=0.50, training_config_hash="hash-cem", run_identity_hash="pair-cem-0", structural_config_hash="structure-cem", preprocessing_id="v2-cem", path_support_semantics="bfs_exact_hops_1_to_K", path_hop_start=1, path_hop_end=3, cc_encoding="cycle_length_3_to_R_binary_logcount", cc_length_bins="3|4|5|6", cc_channels="binary|log1p_count"),
+        _summary_row("convergence_pilot_v2", canonical_variant="full_cem_bfs_cc", variant="full_cem_bfs_cc", seed=2, valid_value=0.40, test_value=0.90, training_config_hash="hash-cem", run_identity_hash="pair-cem-2", structural_config_hash="structure-cem", preprocessing_id="v2-cem", path_support_semantics="bfs_exact_hops_1_to_K", path_hop_start=1, path_hop_end=3, cc_encoding="cycle_length_3_to_R_binary_logcount", cc_length_bins="3|4|5|6", cc_channels="binary|log1p_count"),
+    ]
+    spec = study_results.MolHIVComparisonSpec("variant")
+    try:
+        paired_delta_ci(rows, treatment_variant="full_cem_bfs_cc", control_variant="base", study_id="study-v2", comparison_group_id="group-v2", comparison_spec=spec)
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("metric_field is mandatory")
+
+    valid = paired_delta_ci(rows, treatment_variant="full_cem_bfs_cc", control_variant="base", metric_field="valid_value", study_id="study-v2", comparison_group_id="group-v2", comparison_spec=spec)
+    test = paired_delta_ci(rows, treatment_variant="full_cem_bfs_cc", control_variant="base", metric_field="test_value", study_id="study-v2", comparison_group_id="group-v2", comparison_spec=spec)
+    assert valid["valid_paired_n"] == 1
+    assert math.isclose(valid["valid_mean_delta"], 0.05)
+    assert "test_mean_delta_descriptive" not in valid
+    assert test["test_paired_n"] == 1
+    assert math.isclose(test["test_mean_delta_descriptive"], -0.10)
+    assert test["test_descriptive_only"] is True
+    assert test["test_used_for_configuration_selection"] is False
+    assert valid["missing_treatment_seeds"] == "1"
+    assert valid["missing_control_seeds"] == "2"
+    assert valid["valid_positive_seed_count"] == 1
+    assert test["test_negative_seed_count_descriptive"] == 1
+
+    other_study = [dict(row, study_id="other") for row in rows]
+    assert paired_delta_ci(other_study, treatment_variant="full_cem_bfs_cc", control_variant="base", metric_field="valid_value", study_id="study-v2", comparison_group_id="group-v2", comparison_spec=spec)["valid_paired_n"] == 0
+    other_group = [dict(row, comparison_group_id="other") for row in rows]
+    assert paired_delta_ci(other_group, treatment_variant="full_cem_bfs_cc", control_variant="base", metric_field="valid_value", study_id="study-v2", comparison_group_id="group-v2", comparison_spec=spec)["valid_paired_n"] == 0
+
+    mismatch = [dict(row) for row in rows[:3]]
+    mismatch[2]["hidden_dim"] = 128
+    mismatch[2]["learning_rate"] = 0.01
+    try:
+        paired_delta_ci(mismatch, treatment_variant="full_cem_bfs_cc", control_variant="base", metric_field="valid_value", study_id="study-v2", comparison_group_id="group-v2", comparison_spec=spec)
+    except ValueError as exc:
+        assert "hidden_dim" in str(exc)
+        assert "learning_rate" in str(exc)
+    else:
+        raise AssertionError("invariant mismatch should fail")
+
+    duplicate = rows + [_summary_row("convergence_pilot_v2", canonical_variant="full_cem_bfs_cc", variant="full_cem_bfs_cc", seed=0, training_config_hash="hash-cem", run_identity_hash="pair-cem-0-dup")]
+    try:
+        paired_delta_ci(duplicate, treatment_variant="full_cem_bfs_cc", control_variant="base", metric_field="valid_value", study_id="study-v2", comparison_group_id="group-v2", comparison_spec=spec)
+    except ValueError as exc:
+        assert "Duplicate seed=0" in str(exc)
+    else:
+        raise AssertionError("duplicate seed on one side should fail")
+
+    assert study_results.classify_validation_effect(valid) == "inconclusive"
+    try:
+        study_results.classify_validation_effect(test)
+    except ValueError as exc:
+        assert "validation effects only" in str(exc)
+    else:
+        raise AssertionError("decision helper must reject test effects")
+
+
+def test_run_row_merge_uses_run_identity_and_preserves_skip_metrics():
+    row = _summary_row("pilot", run_identity_hash="run-merge", valid_value=0.6, test_value=0.7)
+    assert study_results.merge_run_rows_by_identity([row, dict(row)]) == [row]
+    skipped = dict(row)
+    skipped["run_status"] = "skipped_completed"
+    merged = study_results.merge_run_rows_by_identity([row, skipped])
+    assert len(merged) == 1
+    assert merged[0]["run_status"] == "ok"
+    assert merged[0]["test_value"] == 0.7
+    conflict = dict(row)
+    conflict["test_value"] = 0.9
+    try:
+        study_results.merge_run_rows_by_identity([row, conflict])
+    except ValueError as exc:
+        assert "Conflicting duplicate" in str(exc)
+    else:
+        raise AssertionError("conflicting duplicate run identity should fail")
+
+
+def test_cost_manifest_upserts_are_idempotent_and_preserve_actuals():
+    (ROOT / "tmp" / "tests").mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / "tmp" / "tests") as tmp:
+        path = Path(tmp) / "phase_d_cost_manifest.csv"
+        completed = {field: "" for field in study_results.COST_MANIFEST_FIELDS}
+        completed.update({
+            "record_type": "run_actual",
+            "study_id": "study-v2",
+            "mode": "mode-a",
+            "protocol": "pilot",
+            "dataset": "ogbg-molhiv",
+            "comparison_group_id": "group-v2",
+            "canonical_variant": "base",
+            "training_config_hash": "hash-base",
+            "code_identity_hash": "code-v2",
+            "preprocessing_id": "none",
+            "structural_config_hash": "structure-none",
+            "status": "completed",
+            "run_identity_hash": "run-cost-0",
+            "wall_time_sec": "7200",
+            "result_row_sha256": "sha",
+        })
+        plan = {field: "" for field in study_results.COST_MANIFEST_FIELDS}
+        plan.update({
+            "record_type": "study_plan",
+            "study_id": "study-v2",
+            "mode": "mode-a",
+            "protocol": "pilot",
+            "dataset": "ogbg-molhiv",
+            "comparison_group_id": "group-v2",
+            "matrix_id": "mode-a",
+            "status": "planned",
+            "planned_run_count": 3,
+        })
+        study_results.upsert_cost_manifest(path, [completed])
+        study_results.upsert_cost_manifest(path, [plan, completed])
+        rows = study_results.read_csv(path)
+        assert sum(1 for row in rows if row["record_type"] == "run_actual" and row["status"] == "completed") == 1
+        assert sum(1 for row in rows if row["record_type"] == "study_plan" and row["status"] == "planned") == 1
+        study_results.upsert_cost_manifest(path, [plan, completed])
+        assert study_results.read_csv(path) == rows
+
+        other = dict(completed, run_identity_hash="run-cost-1", canonical_variant="full_cem_bfs_cc", training_config_hash="hash-cem")
+        study_results.upsert_cost_manifest(path, [other])
+        rows = study_results.read_csv(path)
+        assert {row["run_identity_hash"] for row in rows if row["record_type"] == "run_actual"} == {"run-cost-0", "run-cost-1"}
+
+        failed = dict(completed, status="failed")
+        failed["result_row_sha256"] = ""
+        study_results.upsert_cost_manifest(path, [failed])
+        invalid_completed = dict(failed, status="completed")
+        try:
+            study_results.upsert_cost_manifest(path, [invalid_completed])
+        except ValueError as exc:
+            assert "without a result row checksum" in str(exc)
+        else:
+            raise AssertionError("failed records require valid completion evidence before completed")
+
+        skipped_rows = [_summary_row("pilot", run_status="skipped_completed", total_wall_time_sec=999.0)]
+        actual = study_results.actual_cost_records(
+            skipped_rows,
+            mode="mode-a",
+            result_path=Path("runs.csv"),
+            summary_path=Path("summary.csv"),
+            paired_effect_path=Path("effects.csv"),
+        )
+        study_actual = next(row for row in actual if row["record_type"] == "study_actual")
+        assert study_actual["skipped_completed_count"] == 1
+        assert study_actual["actual_gpu_hours"] == 0.0
+        assert study_actual["paired_effect_path"] == "effects.csv"
 
 
 def test_molhiv_runner_aborts_before_training_on_failed_preflight():
