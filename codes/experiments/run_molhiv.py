@@ -51,6 +51,13 @@ from csgnn.molhiv_contracts import (
     contract_metadata,
     require_molhiv_contract,
 )
+from csgnn.molhiv_cc_metrics import (
+    CC_COUNT_METADATA_SEMANTICS_VERSION,
+    cc_count_metrics_from_cycles,
+    future_manifest_cc_count_fields,
+    node_feature_only_serialized_cc_support_edges,
+    normalize_cc_count_metadata,
+)
 from csgnn.molhiv_run_identity import (
     MolHIVRunIdentity,
     MolHIVSourceIdentity,
@@ -87,6 +94,10 @@ RUN_FIELDS = [
     "hidden_dim", "num_layers", "dropout", "pooling", "readout",
     "path_radius_K", "cycle_radius_R", "pathmask_backend", "path_enum_backend", "cycle_enum_backend",
     "num_chordless_cycles", "num_cp_support_edges", "num_cc_support_edges",
+    "num_raw_cycle_node_incidences", "num_unique_node_length_memberships",
+    "num_directed_cycle_co_membership_pair_occurrences", "num_serialized_cc_support_edges",
+    "cc_count_metadata_semantics_version", "legacy_num_cc_memberships",
+    "cc_feature_payload_consumed", "cc_edge_payload_consumed",
     "path_compile_time_sec", "cycle_enum_time_sec", "feature_build_time_sec", "preprocess_time_sec",
     "train_time_sec", "eval_time_sec", "inference_time_sec", "total_time_sec", "total_wall_time_sec",
     "cache_state", "cold_preprocess_time_sec", "warm_artifact_load_time_sec",
@@ -145,7 +156,11 @@ CACHE_PRECOMPUTE_FIELDS = [
     "hop_levels_present", "num_path_support_edges_built", "num_path_support_edges_consumed",
     "source_graph_digest_validation", "cache_provenance_status", "cache_validation_status",
     "build_time_sec", "validation_time_sec", "num_chordless_cycles",
-    "num_cp_support_edges", "num_cc_support_edges", "created_git_commit",
+    "num_cp_support_edges", "num_cc_support_edges", "num_cycles",
+    "num_raw_cycle_node_incidences", "num_unique_node_length_memberships",
+    "num_directed_cycle_co_membership_pair_occurrences", "num_serialized_cc_support_edges",
+    "cc_edge_payload_present", "cc_edge_payload_consumed", "cc_feature_payload_consumed",
+    "cc_count_metadata_semantics_version", "legacy_num_cc_memberships", "created_git_commit",
     "run_status", "error",
 ]
 
@@ -169,6 +184,22 @@ MOLHIV_RUNNER_SCHEMA_VERSION = 2
 MOLHIV_MODEL_SCHEMA_VERSION = 2
 MOLHIV_CHECKPOINT_SCHEMA_VERSION = 2
 MOLHIV_COMPLETION_SCHEMA_VERSION = 1
+V3_AUDIT_DERIVED_CC_COUNTS = {
+    "bf54ae7e5938d1708093e7c098f5aa145e5f7e672879664259b0914e4771306c": {
+        "num_raw_cycle_node_incidences": 706685,
+        "num_unique_node_length_memberships": 650730,
+        "num_directed_cycle_co_membership_pair_occurrences": 3369960,
+        "num_serialized_cc_support_edges": 0,
+        "cc_count_metadata_provenance": "audit_derived_d8c1",
+    },
+    "e4157974ffdfe202dce1445509d0e2a9bf09607b70e055a2de5a088b22bb7e17": {
+        "num_raw_cycle_node_incidences": 748057,
+        "num_unique_node_length_memberships": 683569,
+        "num_directed_cycle_co_membership_pair_occurrences": 3686890,
+        "num_serialized_cc_support_edges": 0,
+        "cc_count_metadata_provenance": "audit_derived_d8c1",
+    },
+}
 HISTORICAL_CHECKPOINT_SCHEMA_VERSIONS = {None, 0, 1}
 MISSING_LEGACY_FIELDS = [
     "exact_molhiv_code_commit",
@@ -1108,6 +1139,15 @@ def v3_empty_cache_meta(
         "path_hop_end": spec.path_hop_end if spec.path_hop_end is not None else "",
         "num_path_support_edges_built": 0,
         "num_path_support_edges_consumed": 0,
+        "num_cycles": 0,
+        "num_raw_cycle_node_incidences": 0,
+        "num_unique_node_length_memberships": 0,
+        "num_directed_cycle_co_membership_pair_occurrences": 0,
+        "num_serialized_cc_support_edges": 0,
+        "cc_edge_payload_present": False,
+        "cc_edge_payload_consumed": False,
+        "cc_feature_payload_consumed": bool(spec.cc_enabled),
+        "cc_count_metadata_semantics_version": CC_COUNT_METADATA_SEMANTICS_VERSION,
         "source_graph_digest_validation": "failed" if error else "",
         "cache_provenance_status": "invalid" if error else "",
         "cache_validation_status": "invalid" if error else "",
@@ -1165,7 +1205,12 @@ def _v3_counts_from_prepared(data: Data, prepared: Data, meta: dict[str, Any]) -
         "num_path_support_edges_built": path_edges,
         "num_path_support_edges_consumed": path_edges,
         "num_cycles": int(meta.get("num_chordless_cycles", 0)),
-        "num_cc_memberships": int(meta.get("num_cc_support_edges", 0)),
+        "num_raw_cycle_node_incidences": int(meta.get("num_raw_cycle_node_incidences", 0)),
+        "num_unique_node_length_memberships": int(meta.get("num_unique_node_length_memberships", 0)),
+        "num_directed_cycle_co_membership_pair_occurrences": int(
+            meta.get("num_directed_cycle_co_membership_pair_occurrences", 0)
+        ),
+        "num_serialized_cc_support_edges": int(meta.get("num_serialized_cc_support_edges", 0)),
     }
 
 
@@ -1200,6 +1245,18 @@ def v3_artifact_payload(
         "original_edge_digest": tensor_digest(data.edge_index),
         "original_edge_attr_digest": tensor_digest(original_edge_attr),
         **counts,
+        **future_manifest_cc_count_fields(
+            num_raw_cycle_node_incidences=counts["num_raw_cycle_node_incidences"],
+            num_unique_node_length_memberships=counts["num_unique_node_length_memberships"],
+            num_directed_cycle_co_membership_pair_occurrences=counts[
+                "num_directed_cycle_co_membership_pair_occurrences"
+            ],
+            num_serialized_cc_support_edges=counts["num_serialized_cc_support_edges"],
+            include_legacy_alias=True,
+        ),
+        "cc_edge_payload_present": False,
+        "cc_edge_payload_consumed": False,
+        "cc_feature_payload_consumed": bool(spec.cc_enabled),
     }
     return {
         "metadata": metadata,
@@ -1229,10 +1286,23 @@ def apply_v3_artifact(data: Data, artifact: dict[str, Any]) -> tuple[Data, dict[
     out.ccfeat = payload.get("cc_features", torch.empty((int(out.num_nodes), 0), dtype=torch.float)).clone()
     for level, edge_index in payload.get("hop_edge_index_by_level", {}).items():
         setattr(out, f"hop_edge_index_{int(level)}", edge_index.clone())
+    cc_counts = normalize_cc_count_metadata(metadata)
     return out, {
         "num_chordless_cycles": int(metadata.get("num_cycles", 0)),
         "num_cp_support_edges": int(metadata.get("num_path_support_edges_consumed", 0)),
-        "num_cc_support_edges": int(metadata.get("num_cc_memberships", 0)),
+        "num_cc_support_edges": int(metadata.get("num_serialized_cc_support_edges", 0)),
+        "num_cycles": int(metadata.get("num_cycles", 0)),
+        "num_raw_cycle_node_incidences": int(metadata.get("num_raw_cycle_node_incidences", 0)),
+        "num_unique_node_length_memberships": int(metadata.get("num_unique_node_length_memberships", 0)),
+        "num_directed_cycle_co_membership_pair_occurrences": cc_counts[
+            "num_directed_cycle_co_membership_pair_occurrences"
+        ],
+        "num_serialized_cc_support_edges": int(metadata.get("num_serialized_cc_support_edges", 0)),
+        "cc_count_metadata_semantics_version": cc_counts["cc_count_metadata_semantics_version"],
+        "legacy_num_cc_memberships": cc_counts.get("legacy_num_cc_memberships", ""),
+        "cc_edge_payload_present": False,
+        "cc_edge_payload_consumed": False,
+        "cc_feature_payload_consumed": bool(out.ccfeat.numel() > 0),
         "num_path_support_edges_built": int(metadata.get("num_path_support_edges_built", 0)),
         "num_path_support_edges_consumed": int(metadata.get("num_path_support_edges_consumed", 0)),
         "num_original_directed_edges": int(metadata.get("num_original_directed_edges", 0)),
@@ -1274,6 +1344,10 @@ def validate_v3_artifact(path: Path, data: Data, spec: MolHIVStructuralPreproces
         return None, "metadata_mismatch:cc_length_bins"
     if metadata.get("cc_feature_channels") != cc_feature_channels_for_v3_spec(spec):
         return None, "metadata_mismatch:cc_feature_channels"
+    try:
+        normalize_cc_count_metadata(metadata)
+    except ValueError:
+        return None, "metadata_mismatch:cc_count_metadata"
     expected_hops = list(range(int(spec.path_hop_start), int(spec.path_hop_end) + 1)) if spec.path_enabled else []
     if metadata.get("hop_levels_present") != expected_hops:
         return None, "metadata_mismatch:hop_levels_present"
@@ -1339,9 +1413,17 @@ def validate_v3_artifacts_for_build(
             "num_path_support_edges_built",
             "num_path_support_edges_consumed",
             "num_cycles",
-            "num_cc_memberships",
+            "num_raw_cycle_node_incidences",
+            "num_unique_node_length_memberships",
+            "num_directed_cycle_co_membership_pair_occurrences",
+            "num_serialized_cc_support_edges",
         ):
             totals[key] += int(metadata.get(key, 0))
+        cc_counts = normalize_cc_count_metadata(metadata)
+        if cc_counts["num_directed_cycle_co_membership_pair_occurrences"] != "not_recorded":
+            totals["num_directed_cycle_co_membership_pair_occurrences"] += int(
+                cc_counts["num_directed_cycle_co_membership_pair_occurrences"]
+            ) - int(metadata.get("num_directed_cycle_co_membership_pair_occurrences", 0))
     complete = (
         stats["artifact_count"] == len(expected)
         and stats["missing_graph_count"] == 0
@@ -1403,7 +1485,18 @@ def build_v3_manifest_payload(
         "num_path_support_edges_built": int(totals.get("num_path_support_edges_built", 0)),
         "num_path_support_edges_consumed": int(totals.get("num_path_support_edges_consumed", 0)),
         "num_cycles": int(totals.get("num_cycles", 0)),
-        "num_cc_memberships": int(totals.get("num_cc_memberships", 0)),
+        **future_manifest_cc_count_fields(
+            num_raw_cycle_node_incidences=int(totals.get("num_raw_cycle_node_incidences", 0)),
+            num_unique_node_length_memberships=int(totals.get("num_unique_node_length_memberships", 0)),
+            num_directed_cycle_co_membership_pair_occurrences=int(
+                totals.get("num_directed_cycle_co_membership_pair_occurrences", 0)
+            ),
+            num_serialized_cc_support_edges=int(totals.get("num_serialized_cc_support_edges", 0)),
+            include_legacy_alias=True,
+        ),
+        "cc_edge_payload_present": False,
+        "cc_edge_payload_consumed": False,
+        "cc_feature_payload_consumed": bool(spec.cc_enabled),
         "producer_variant": producer_variant,
         "producer_contract_implementation_id": producer_contract.implementation_id,
         "producer_contract_implementation_version": producer_contract.implementation_version,
@@ -1554,11 +1647,64 @@ def validate_v3_cache(
             "num_path_support_edges_built",
             "num_path_support_edges_consumed",
             "num_cycles",
-            "num_cc_memberships",
+            "num_raw_cycle_node_incidences",
+            "num_unique_node_length_memberships",
+            "num_directed_cycle_co_membership_pair_occurrences",
+            "num_serialized_cc_support_edges",
         ):
             totals[key] += int(metadata.get(key, 0))
+        cc_counts = normalize_cc_count_metadata(metadata)
+        if cc_counts["num_directed_cycle_co_membership_pair_occurrences"] != "not_recorded":
+            totals["num_directed_cycle_co_membership_pair_occurrences"] += int(
+                cc_counts["num_directed_cycle_co_membership_pair_occurrences"]
+            ) - int(metadata.get("num_directed_cycle_co_membership_pair_occurrences", 0))
     for key, value in totals.items():
         stats[key] = value
+    try:
+        manifest_cc_counts = normalize_cc_count_metadata(manifest)
+    except ValueError:
+        manifest_cc_counts = {
+            "num_directed_cycle_co_membership_pair_occurrences": "not_recorded",
+            "cc_count_metadata_semantics_version": CC_COUNT_METADATA_SEMANTICS_VERSION,
+        }
+        stats["metadata_mismatch_count"] += 1
+        stats["error"] = stats.get("error", "manifest_mismatch:cc_count_metadata")
+    audit_counts = (
+        V3_AUDIT_DERIVED_CC_COUNTS.get(config_hash, {})
+        if cache_scope == "full_dataset" and len(indices) == spec.dataset_num_graphs
+        else {}
+    )
+    for key in (
+        "num_raw_cycle_node_incidences",
+        "num_unique_node_length_memberships",
+        "num_directed_cycle_co_membership_pair_occurrences",
+        "num_serialized_cc_support_edges",
+    ):
+        if int(stats.get(key, 0) or 0) == 0 and key in audit_counts:
+            stats[key] = int(audit_counts[key])
+    if audit_counts:
+        stats["cc_count_metadata_provenance"] = audit_counts["cc_count_metadata_provenance"]
+    if manifest_cc_counts["num_directed_cycle_co_membership_pair_occurrences"] != "not_recorded":
+        stats["legacy_num_cc_memberships"] = manifest_cc_counts.get("legacy_num_cc_memberships", "")
+        stats["cc_count_metadata_semantics_version"] = manifest_cc_counts[
+            "cc_count_metadata_semantics_version"
+        ]
+        stats["num_directed_cycle_co_membership_pair_occurrences"] = int(
+            audit_counts.get(
+                "num_directed_cycle_co_membership_pair_occurrences",
+                manifest_cc_counts["num_directed_cycle_co_membership_pair_occurrences"],
+            )
+        )
+    else:
+        stats["cc_count_metadata_semantics_version"] = manifest_cc_counts[
+            "cc_count_metadata_semantics_version"
+        ]
+        stats["num_directed_cycle_co_membership_pair_occurrences"] = "not_recorded"
+    stats["num_serialized_cc_support_edges"] = int(stats.get("num_serialized_cc_support_edges", 0))
+    stats["num_cc_support_edges"] = stats["num_serialized_cc_support_edges"]
+    stats["cc_edge_payload_present"] = False
+    stats["cc_edge_payload_consumed"] = False
+    stats["cc_feature_payload_consumed"] = bool(spec.cc_enabled)
     complete = (
         stats["metadata_mismatch_count"] == 0
         and stats["corrupt_count"] == 0
@@ -1572,8 +1718,20 @@ def validate_v3_cache(
         and manifest.get("build_status") == "complete"
         and manifest.get("cache_complete") is True
     )
-    for key in ("num_original_directed_edges", "num_path_support_edges_built", "num_path_support_edges_consumed", "num_cycles", "num_cc_memberships"):
-        if int(manifest.get(key, 0)) != int(totals.get(key, 0)):
+    for key in (
+        "num_original_directed_edges",
+        "num_path_support_edges_built",
+        "num_path_support_edges_consumed",
+        "num_cycles",
+        "num_raw_cycle_node_incidences",
+        "num_unique_node_length_memberships",
+        "num_directed_cycle_co_membership_pair_occurrences",
+        "num_serialized_cc_support_edges",
+    ):
+        manifest_value = manifest_cc_counts["num_directed_cycle_co_membership_pair_occurrences"] if key == "num_directed_cycle_co_membership_pair_occurrences" else manifest.get(key, 0)
+        if manifest_value == "not_recorded" and key in {"num_raw_cycle_node_incidences", "num_unique_node_length_memberships"}:
+            continue
+        if int(manifest_value or 0) != int(totals.get(key, 0)):
             complete = False
             stats["metadata_mismatch_count"] += 1
             stats["error"] = stats.get("error", f"manifest_mismatch:{key}")
@@ -1629,8 +1787,21 @@ def load_v3_cache(
             raise RuntimeError(f"V3 artifact validation failed for graph {idx}: {reason}")
         prepared, meta = apply_v3_artifact(raw, artifact)
         rows.append(prepared)
-        for key in ("num_chordless_cycles", "num_cp_support_edges", "num_cc_support_edges", "num_path_support_edges_built", "num_path_support_edges_consumed", "num_original_directed_edges"):
+        for key in (
+            "num_chordless_cycles",
+            "num_cp_support_edges",
+            "num_cc_support_edges",
+            "num_cycles",
+            "num_raw_cycle_node_incidences",
+            "num_unique_node_length_memberships",
+            "num_directed_cycle_co_membership_pair_occurrences",
+            "num_serialized_cc_support_edges",
+            "num_path_support_edges_built",
+            "num_path_support_edges_consumed",
+            "num_original_directed_edges",
+        ):
             stats[key] += int(meta.get(key, 0))
+        stats["legacy_num_cc_memberships"] += int(meta.get("legacy_num_cc_memberships") or 0)
     validation.update(stats)
     validation["cache_hit"] = len(indices)
     validation["cache_miss"] = 0
@@ -1695,7 +1866,16 @@ def build_v3_cache(
             atomic_torch_save(v3_artifact_path(config_root, idx), artifact)
             counts = artifact["metadata"]
             totals["artifact_count"] += 1
-            for key in ("num_original_directed_edges", "num_path_support_edges_built", "num_path_support_edges_consumed", "num_cycles", "num_cc_memberships"):
+            for key in (
+                "num_original_directed_edges",
+                "num_path_support_edges_built",
+                "num_path_support_edges_consumed",
+                "num_cycles",
+                "num_raw_cycle_node_incidences",
+                "num_unique_node_length_memberships",
+                "num_directed_cycle_co_membership_pair_occurrences",
+                "num_serialized_cc_support_edges",
+            ):
                 totals[key] += int(counts.get(key, 0))
             written += 1
             atomic_write_json(
@@ -2185,7 +2365,7 @@ def graph_to_nx(data: Data) -> nx.Graph:
     return graph
 
 
-def chordless_cycle_features(graph: nx.Graph, cycle_radius: int) -> tuple[torch.Tensor, int, float, float, int]:
+def chordless_cycle_features(graph: nx.Graph, cycle_radius: int) -> tuple[torch.Tensor, int, float, float, dict[str, int]]:
     cycle_start = time.perf_counter()
     cycles = [tuple(cycle) for cycle in nx.chordless_cycles(graph, length_bound=max(3, int(cycle_radius)))]
     cycle_time = time.perf_counter() - cycle_start
@@ -2193,20 +2373,25 @@ def chordless_cycle_features(graph: nx.Graph, cycle_radius: int) -> tuple[torch.
     lengths = list(range(3, max(3, int(cycle_radius)) + 1))
     col = {length: idx for idx, length in enumerate(lengths)}
     counts = torch.zeros((graph.number_of_nodes(), len(lengths)), dtype=torch.float)
-    support_edges = 0
+    kept_cycles = []
     for cycle in cycles:
         c = col.get(len(cycle))
         if c is None:
             continue
-        support_edges += len(cycle) * (len(cycle) - 1)
+        kept_cycles.append(cycle)
         for node in cycle:
             counts[int(node), c] += 1.0
     binary = (counts > 0).float()
     feat = torch.cat([binary, torch.log1p(counts)], dim=1)
-    return feat, len(cycles), cycle_time, time.perf_counter() - feat_start, support_edges
+    metrics = cc_count_metrics_from_cycles(
+        kept_cycles,
+        binary,
+        num_serialized_cc_support_edges=node_feature_only_serialized_cc_support_edges(),
+    )
+    return feat, len(kept_cycles), cycle_time, time.perf_counter() - feat_start, metrics
 
 
-def paperlike_binary_cycle_features(graph: nx.Graph) -> tuple[torch.Tensor, int, float, float, int]:
+def paperlike_binary_cycle_features(graph: nx.Graph) -> tuple[torch.Tensor, int, float, float, dict[str, int]]:
     cycle_start = time.perf_counter()
     cycles = [tuple(cycle) for cycle in nx.chordless_cycles(graph, length_bound=11)]
     cycle_time = time.perf_counter() - cycle_start
@@ -2214,17 +2399,20 @@ def paperlike_binary_cycle_features(graph: nx.Graph) -> tuple[torch.Tensor, int,
     bins = list(range(4, 12))
     col = {length: idx for idx, length in enumerate(bins)}
     feat = torch.zeros((graph.number_of_nodes(), len(bins)), dtype=torch.float)
-    support_edges = 0
-    kept_cycles = 0
+    kept_cycles = []
     for cycle in cycles:
         c = col.get(len(cycle))
         if c is None:
             continue
-        kept_cycles += 1
-        support_edges += len(cycle) * (len(cycle) - 1)
+        kept_cycles.append(cycle)
         for node in cycle:
             feat[int(node), c] = 1.0
-    return feat, kept_cycles, cycle_time, time.perf_counter() - feat_start, support_edges
+    metrics = cc_count_metrics_from_cycles(
+        kept_cycles,
+        feat,
+        num_serialized_cc_support_edges=node_feature_only_serialized_cc_support_edges(),
+    )
+    return feat, len(kept_cycles), cycle_time, time.perf_counter() - feat_start, metrics
 
 
 def prepare_graph(
@@ -2247,6 +2435,11 @@ def prepare_graph(
         "num_chordless_cycles": 0,
         "num_cp_support_edges": 0,
         "num_cc_support_edges": 0,
+        "num_raw_cycle_node_incidences": 0,
+        "num_unique_node_length_memberships": 0,
+        "num_directed_cycle_co_membership_pair_occurrences": 0,
+        "num_serialized_cc_support_edges": 0,
+        "cc_count_metadata_semantics_version": CC_COUNT_METADATA_SEMANTICS_VERSION,
         "path_compile_time_sec": 0.0,
         "cycle_enum_time_sec": 0.0,
         "feature_build_time_sec": 0.0,
@@ -2284,9 +2477,9 @@ def prepare_graph(
         meta["num_cp_support_edges"] = sum(int(edge_index.size(1)) for edge_index in selected_hops.values())
     if contract.use_ccfeat:
         if contract.cc_encoding == "cycle_length_4_to_11_binary":
-            feat, ncycles, cycle_t, feat_t, cc_edges = paperlike_binary_cycle_features(graph)
+            feat, ncycles, cycle_t, feat_t, cc_metrics = paperlike_binary_cycle_features(graph)
         elif contract.cc_encoding == "cycle_length_3_to_R_binary_logcount":
-            feat, ncycles, cycle_t, feat_t, cc_edges = chordless_cycle_features(graph, cycle_radius)
+            feat, ncycles, cycle_t, feat_t, cc_metrics = chordless_cycle_features(graph, cycle_radius)
         else:
             raise NotImplementedError(
                 f"MolHIV variant {variant!r} requested unsupported CC semantics "
@@ -2296,7 +2489,8 @@ def prepare_graph(
         meta["num_chordless_cycles"] = ncycles
         meta["cycle_enum_time_sec"] = cycle_t
         meta["feature_build_time_sec"] = feat_t
-        meta["num_cc_support_edges"] = cc_edges
+        meta.update(cc_metrics)
+        meta["num_cc_support_edges"] = cc_metrics["num_serialized_cc_support_edges"]
     else:
         out.ccfeat = torch.zeros((int(out.num_nodes), 0), dtype=torch.float)
     meta["preprocess_time_sec"] = time.perf_counter() - total_start
@@ -3685,6 +3879,16 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "num_chordless_cycles": prep_meta.get("num_chordless_cycles", 0),
             "num_cp_support_edges": prep_meta.get("num_cp_support_edges", 0),
             "num_cc_support_edges": prep_meta.get("num_cc_support_edges", 0),
+            "num_raw_cycle_node_incidences": prep_meta.get("num_raw_cycle_node_incidences", 0),
+            "num_unique_node_length_memberships": prep_meta.get("num_unique_node_length_memberships", 0),
+            "num_directed_cycle_co_membership_pair_occurrences": prep_meta.get(
+                "num_directed_cycle_co_membership_pair_occurrences", 0
+            ),
+            "num_serialized_cc_support_edges": prep_meta.get("num_serialized_cc_support_edges", prep_meta.get("num_cc_support_edges", 0)),
+            "cc_count_metadata_semantics_version": prep_meta.get("cc_count_metadata_semantics_version", ""),
+            "legacy_num_cc_memberships": prep_meta.get("legacy_num_cc_memberships", ""),
+            "cc_feature_payload_consumed": bool(contract.use_ccfeat),
+            "cc_edge_payload_consumed": False,
             "path_compile_time_sec": f"{prep_meta.get('path_compile_time_sec', 0.0):.6f}",
             "cycle_enum_time_sec": f"{prep_meta.get('cycle_enum_time_sec', 0.0):.6f}",
             "feature_build_time_sec": f"{prep_meta.get('feature_build_time_sec', 0.0):.6f}",
@@ -3910,8 +4114,18 @@ def write_data_pilot(args: argparse.Namespace) -> None:
         "edge_attr_preserved": meta.get("edge_attr_failures", 0) == 0,
         "ccfeat_dim": int(prepared[0].ccfeat.size(1)) if prepared else 0,
         "num_chordless_cycles": meta.get("num_chordless_cycles", 0),
+        "num_cycles": meta.get("num_cycles", meta.get("num_chordless_cycles", 0)),
         "num_cp_support_edges": meta.get("num_cp_support_edges", 0),
         "num_cc_support_edges": meta.get("num_cc_support_edges", 0),
+        "num_raw_cycle_node_incidences": meta.get("num_raw_cycle_node_incidences", 0),
+        "num_unique_node_length_memberships": meta.get("num_unique_node_length_memberships", 0),
+        "num_directed_cycle_co_membership_pair_occurrences": meta.get(
+            "num_directed_cycle_co_membership_pair_occurrences", 0
+        ),
+        "num_serialized_cc_support_edges": meta.get("num_serialized_cc_support_edges", meta.get("num_cc_support_edges", 0)),
+        "cc_count_metadata_semantics_version": meta.get("cc_count_metadata_semantics_version", ""),
+        "cc_feature_payload_consumed": bool(contract.use_ccfeat),
+        "cc_edge_payload_consumed": False,
         "preprocessing_failures": meta.get("preprocessing_failures", 0),
         "cache_hit": meta.get("cache_hit", 0),
         "cache_miss": meta.get("cache_miss", 0),
@@ -4005,7 +4219,19 @@ def run_precompute_cache_only(args: argparse.Namespace) -> Path:
             "validation_time_sec": f"{meta.get('validation_time_sec', 0.0):.6f}",
             "num_chordless_cycles": meta.get("num_chordless_cycles", meta.get("num_cycles", 0)),
             "num_cp_support_edges": meta.get("num_cp_support_edges", meta.get("num_path_support_edges_consumed", 0)),
-            "num_cc_support_edges": meta.get("num_cc_support_edges", meta.get("num_cc_memberships", 0)),
+            "num_cc_support_edges": meta.get("num_cc_support_edges", meta.get("num_serialized_cc_support_edges", 0)),
+            "num_cycles": meta.get("num_cycles", meta.get("num_chordless_cycles", 0)),
+            "num_raw_cycle_node_incidences": meta.get("num_raw_cycle_node_incidences", 0),
+            "num_unique_node_length_memberships": meta.get("num_unique_node_length_memberships", 0),
+            "num_directed_cycle_co_membership_pair_occurrences": meta.get(
+                "num_directed_cycle_co_membership_pair_occurrences", 0
+            ),
+            "num_serialized_cc_support_edges": meta.get("num_serialized_cc_support_edges", meta.get("num_cc_support_edges", 0)),
+            "cc_edge_payload_present": meta.get("cc_edge_payload_present", False),
+            "cc_edge_payload_consumed": meta.get("cc_edge_payload_consumed", False),
+            "cc_feature_payload_consumed": meta.get("cc_feature_payload_consumed", bool(spec.cc_enabled)),
+            "cc_count_metadata_semantics_version": meta.get("cc_count_metadata_semantics_version", ""),
+            "legacy_num_cc_memberships": meta.get("legacy_num_cc_memberships", ""),
             "created_git_commit": meta.get("created_git_commit", git_commit()),
             "run_status": "ok" if meta.get("cache_complete", cache_files == len(indices)) else "incomplete",
             "error": "" if meta.get("cache_complete", cache_files == len(indices)) else "cache_file_count_mismatch",

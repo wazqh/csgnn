@@ -17,6 +17,7 @@ from torch_geometric.data import Data
 
 import experiments.run_molhiv as molhiv
 from scripts import audit_molhiv_contracts, generate_molhiv_repair_gate
+from csgnn import molhiv_cc_metrics
 from csgnn import molhiv_study_results as study_results
 from experiments.run_molhiv import (
     build_class_aware_smoke_split,
@@ -297,6 +298,189 @@ def test_v3_hash_excludes_model_only_fields_and_includes_semantic_fields():
     assert molhiv.v3_config_hash(spec) != molhiv.v3_config_hash(replace(spec, cc_length_bins=(3, 4, 5)))
     assert molhiv.v3_config_hash(spec) != molhiv.v3_config_hash(replace(spec, cc_channels=("binary",)))
     assert molhiv.v3_config_hash(spec) != molhiv.v3_config_hash(_v3_spec("reconstruction_gine_cc_lenbin_R11", 3, 11))
+
+
+def test_cc_count_formula_names_distinguish_raw_unique_and_directed_pairs():
+    one = [[0, 1, 2, 3]]
+    assert molhiv_cc_metrics.num_raw_cycle_node_incidences(one) == 4
+    assert molhiv_cc_metrics.num_directed_cycle_co_membership_pair_occurrences(one) == 12
+    two = [[0, 1, 2, 3], [0, 1, 2, 3, 4]]
+    assert molhiv_cc_metrics.num_raw_cycle_node_incidences(two) == 9
+    assert molhiv_cc_metrics.num_directed_cycle_co_membership_pair_occurrences(two) == 32
+    binary = torch.tensor([[1.0], [1.0], [1.0], [1.0], [0.0]])
+    overlapping_same_len = [[0, 1, 2, 3], [1, 2, 3, 4]]
+    metrics = molhiv_cc_metrics.cc_count_metrics_from_cycles(overlapping_same_len, binary)
+    assert metrics["num_raw_cycle_node_incidences"] == 8
+    assert metrics["num_unique_node_length_memberships"] == 4
+    assert metrics["num_directed_cycle_co_membership_pair_occurrences"] == 24
+    assert metrics["num_serialized_cc_support_edges"] == 0
+
+
+def test_legacy_num_cc_memberships_normalizes_to_directed_pair_occurrences_read_only():
+    metadata = {"num_cc_memberships": 12}
+    before = dict(metadata)
+    normalized = molhiv_cc_metrics.normalize_cc_count_metadata(metadata)
+    assert metadata == before
+    assert normalized["num_directed_cycle_co_membership_pair_occurrences"] == 12
+    assert normalized["legacy_num_cc_memberships"] == 12
+    assert normalized["legacy_num_cc_memberships_semantics"] == "directed_cycle_co_membership_pair_occurrences"
+    assert normalized["legacy_num_cc_memberships_deprecated"] is True
+    assert "num_raw_cycle_node_incidences" not in normalized
+
+
+def test_legacy_and_precise_cc_count_agreement_required_and_missing_is_unknown():
+    equal = molhiv_cc_metrics.normalize_cc_count_metadata(
+        {"num_cc_memberships": 32, "num_directed_cycle_co_membership_pair_occurrences": 32}
+    )
+    assert equal["num_directed_cycle_co_membership_pair_occurrences"] == 32
+    try:
+        molhiv_cc_metrics.normalize_cc_count_metadata(
+            {"num_cc_memberships": 31, "num_directed_cycle_co_membership_pair_occurrences": 32}
+        )
+    except ValueError as exc:
+        assert "disagrees" in str(exc)
+    else:
+        raise AssertionError("legacy and precise count disagreement should fail")
+    missing = molhiv_cc_metrics.normalize_cc_count_metadata({})
+    assert missing["num_directed_cycle_co_membership_pair_occurrences"] == "not_recorded"
+    assert missing["cc_count_metadata_status"] == "not_recorded"
+
+
+def test_future_cc_manifest_fields_are_precise_and_do_not_change_v3_identity():
+    spec = _v3_spec("corrected_full_cem_K3_R6", 3, 6)
+    before = molhiv.v3_config_hash(spec)
+    fields = molhiv_cc_metrics.future_manifest_cc_count_fields(
+        num_raw_cycle_node_incidences=9,
+        num_unique_node_length_memberships=8,
+        num_directed_cycle_co_membership_pair_occurrences=32,
+        num_serialized_cc_support_edges=0,
+    )
+    assert fields["num_raw_cycle_node_incidences"] == 9
+    assert fields["num_unique_node_length_memberships"] == 8
+    assert fields["num_directed_cycle_co_membership_pair_occurrences"] == 32
+    assert fields["num_serialized_cc_support_edges"] == 0
+    assert fields["cc_count_metadata_semantics_version"] == 2
+    assert fields["num_cc_memberships"] == 32
+    assert fields["num_cc_memberships_deprecated_alias_for"] == "num_directed_cycle_co_membership_pair_occurrences"
+    assert spec.cache_schema_version == 3
+    assert molhiv.v3_config_hash(spec) == before
+
+
+def test_v3_artifact_metadata_uses_precise_cc_counts_and_zero_serialized_edges():
+    class TriangleDataset:
+        def __getitem__(self, idx):
+            data = _triangle_graph()
+            data.graph_id = int(idx)
+            return data
+
+    with _repo_tmpdir() as tmp:
+        spec = _v3_spec("corrected_full_cem_K3_R6", 3, 6)
+        config_hash = molhiv.v3_config_hash(spec)
+        validation = molhiv.build_v3_cache(
+            dataset=TriangleDataset(),
+            indices=[0],
+            spec=spec,
+            config_hash=config_hash,
+            cache_root=Path(tmp),
+            cache_scope="bounded_smoke",
+            producer_variant="corrected_full_cem_K3_R6",
+            producer_contract=require_molhiv_contract("corrected_full_cem_K3_R6"),
+            path_radius=3,
+            cycle_radius=6,
+        )
+        config_root = molhiv.v3_config_root(Path(tmp), spec, config_hash)
+        artifact = torch.load(molhiv.v3_artifact_path(config_root, 0), map_location="cpu", weights_only=False)
+        metadata = artifact["metadata"]
+        assert metadata["cc_count_metadata_semantics_version"] == 2
+        assert metadata["num_directed_cycle_co_membership_pair_occurrences"] == metadata["num_cc_memberships"]
+        assert metadata["num_raw_cycle_node_incidences"] != metadata["num_directed_cycle_co_membership_pair_occurrences"]
+        assert metadata["num_unique_node_length_memberships"] == int(torch.count_nonzero(artifact["payload"]["cc_features"][:, :4]).item())
+        assert metadata["num_serialized_cc_support_edges"] == 0
+        assert validation["num_cc_support_edges"] == 0
+        assert validation["cc_edge_payload_consumed"] is False
+        assert validation["cc_feature_payload_consumed"] is True
+        assert molhiv.v3_config_hash(spec) == config_hash
+
+
+def test_v3_legacy_manifest_validates_through_compatibility_normalizer_without_mutation():
+    with _repo_tmpdir() as tmp:
+        spec, config_hash, config_root, _ = _build_tiny_v3_cache(Path(tmp), "corrected_full_cem_K3_R6", 3, 6, [0])
+        manifest_path = molhiv.v3_manifest_path(config_root)
+        artifact_path = molhiv.v3_artifact_path(config_root, 0)
+        manifest = json_roundtrip(molhiv.load_manifest(manifest_path)[0])
+        artifact = torch.load(artifact_path, map_location="cpu", weights_only=False)
+        manifest["num_cc_memberships"] = manifest.pop("num_directed_cycle_co_membership_pair_occurrences")
+        artifact["metadata"]["num_cc_memberships"] = artifact["metadata"].pop("num_directed_cycle_co_membership_pair_occurrences")
+        for key in ("num_raw_cycle_node_incidences", "num_unique_node_length_memberships", "num_serialized_cc_support_edges"):
+            manifest.pop(key, None)
+            artifact["metadata"].pop(key, None)
+        before_manifest = json.dumps(manifest, sort_keys=True)
+        molhiv.atomic_write_json(manifest_path, manifest)
+        molhiv.atomic_torch_save(artifact_path, artifact)
+        validation = molhiv.validate_v3_cache(
+            config_root=config_root,
+            spec=spec,
+            config_hash=config_hash,
+            dataset=_TinyDataset(),
+            indices=[0],
+            cache_scope="bounded_smoke",
+        )
+        after_manifest = json.dumps(molhiv.load_manifest(manifest_path)[0], sort_keys=True)
+        assert validation["cache_complete"] is True
+        assert validation["legacy_num_cc_memberships"] == manifest["num_cc_memberships"]
+        assert validation["num_directed_cycle_co_membership_pair_occurrences"] == manifest["num_cc_memberships"]
+        assert validation["num_raw_cycle_node_incidences"] == 0
+        assert validation["num_cc_support_edges"] == 0
+        assert before_manifest == after_manifest
+
+
+def test_v3_validation_rejects_legacy_precise_cc_count_disagreement():
+    with _repo_tmpdir() as tmp:
+        spec, config_hash, config_root, _ = _build_tiny_v3_cache(Path(tmp), "corrected_full_cem_K3_R6", 3, 6, [0])
+        artifact_path = molhiv.v3_artifact_path(config_root, 0)
+        artifact = torch.load(artifact_path, map_location="cpu", weights_only=False)
+        artifact["metadata"]["num_cc_memberships"] = artifact["metadata"]["num_directed_cycle_co_membership_pair_occurrences"] + 1
+        molhiv.atomic_torch_save(artifact_path, artifact)
+        validation = molhiv.validate_v3_cache(
+            config_root=config_root,
+            spec=spec,
+            config_hash=config_hash,
+            dataset=_TinyDataset(),
+            indices=[0],
+            cache_scope="bounded_smoke",
+        )
+        assert validation["cache_complete"] is False
+        assert validation["error"] == "metadata_mismatch:cc_count_metadata"
+
+
+def test_existing_full_v3_manifests_normalize_to_audit_derived_precise_counts():
+    cases = [
+        (
+            "bfs_exact_hops_2_3__cc_len3_6_binary_logcount",
+            "bf54ae7e5938d1708093e7c098f5aa145e5f7e672879664259b0914e4771306c",
+            706685,
+            650730,
+            3369960,
+        ),
+        (
+            "path_none__cc_len4_11_binary",
+            "e4157974ffdfe202dce1445509d0e2a9bf09607b70e055a2de5a088b22bb7e17",
+            748057,
+            683569,
+            3686890,
+        ),
+    ]
+    for preprocessing_id, config_hash, raw, unique, directed in cases:
+        manifest_path = ROOT / "cache" / "molhiv" / "prepared_v3" / preprocessing_id / config_hash / "manifest.json"
+        manifest, status = molhiv.load_manifest(manifest_path)
+        assert status == "ok"
+        normalized = molhiv_cc_metrics.normalize_cc_count_metadata(manifest)
+        audit_counts = molhiv.V3_AUDIT_DERIVED_CC_COUNTS[config_hash]
+        assert normalized["num_directed_cycle_co_membership_pair_occurrences"] == directed
+        assert normalized["legacy_num_cc_memberships"] == directed
+        assert audit_counts["num_raw_cycle_node_incidences"] == raw
+        assert audit_counts["num_unique_node_length_memberships"] == unique
+        assert audit_counts["num_serialized_cc_support_edges"] == 0
 
 
 def test_v3_corrected_artifact_stores_only_consumed_hops_and_preserves_edges():
@@ -3137,6 +3321,10 @@ def test_repair_gate_json_contains_expected_task6_flags():
         "cache_v3_semantic_identity_enforced",
         "cache_alias_independent",
         "cache_stores_only_consumed_hops",
+        "cc_count_metadata_precise",
+        "legacy_cc_membership_alias_supported",
+        "cc_node_feature_payload_consumed",
+        "seed0_integration_semantically_safe",
         "cache_build_training_separated",
         "checkpoint_code_identity_enforced",
         "skip_completed_real",
@@ -3187,6 +3375,10 @@ def test_repair_gate_json_contains_expected_task6_flags():
     for field in expected_false:
         assert gate[field] is False, field
     assert gate["blocking_reasons"]
+    assert gate["legacy_cc_membership_alias_semantics"] == "directed_cycle_co_membership_pair_occurrences"
+    assert gate["serialized_cc_edge_payload_present"] is False
+    assert gate["serialized_cc_edge_payload_consumed"] is False
+    assert gate["cache_rebuild_required_for_cc_metadata_fix"] is False
     assert "exact legacy MolHIV settings unrecovered" in gate["blocking_reasons"]
     assert "approved full V3 cache build is not complete" in gate["blocking_reasons"]
     assert gate["derived_contracts"]["corrected"]["hop_levels_present"] == [2, 3]

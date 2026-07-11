@@ -52,6 +52,23 @@ Historical and misleading shell labels now fail closed, including `legacy-smoke`
 
 V3 cache identity is semantic and alias independent. Bounded smoke builds are CPU-only, `cache_scope=bounded_smoke`, `cache_limit_graphs=32`, and isolated under smoke roots. Full-dataset V3 cache construction is approved only for the two exact routes in `configs/molhiv_full_cache_build_approval.yaml`; completion is not claimed until the full cache exists and strict validation passes. Full-dataset structural training requires a complete prebuilt cache and cannot build on miss.
 
+## 7a. CC count metadata semantics
+
+D.8C repairs terminology and accounting for CC counts without changing model behavior or cache identity. See `docs/molhiv_cc_metadata_semantics.md` for the focused specification.
+
+The precise V3 fields are:
+
+- `num_raw_cycle_node_incidences`: `sum(len(c) for c in C)`.
+- `num_unique_node_length_memberships`: nonzero entries in the binary node-by-cycle-length feature matrix.
+- `num_directed_cycle_co_membership_pair_occurrences`: `sum(len(c) * (len(c) - 1) for c in C)`.
+- `num_serialized_cc_support_edges`: serialized CC support edges, currently `0` for node-feature-only V3 caches.
+
+The legacy manifest field `num_cc_memberships` is normalized as a deprecated alias for directed cycle co-membership pair occurrences. It is not used for raw incidence claims, model input size, support-edge accounting, or efficiency claims. If a future manifest includes both legacy and precise fields, they must agree.
+
+Current MolHIV V3 artifacts contain `payload.cc_features` and no CC edge payload. The model path consumes `cc_features -> Data.ccfeat -> Batch.ccfeat -> MolHIVGINE.forward -> NormalizedCCFeatAdapter.forward`, so metadata renaming does not affect predictions. Cache schema version 3, preprocessing version `molhiv_cem_v3_semantic_cache`, artifact format, cache roots, and config hashes remain unchanged.
+
+Validation reports legacy full-cache raw/unique values from D.8C-1 audit provenance when the existing manifest did not record them; it does not write those values into cache roots. Corrected K3/R6 normalizes to raw `706685`, unique `650730`, directed pairs `3369960`, serialized CC support edges `0`. Reconstruction R11 normalizes to raw `748057`, unique `683569`, directed pairs `3686890`, serialized CC support edges `0`.
+
 ## 8. Checkpoint/run/completion identity
 
 Checkpoints require strict code, config, protocol, and run identity. Historical schema-less checkpoints are rejected. `completion.json` and `finalization.json` enforce fail-closed recovery, and final test evaluation is exactly once after validation-best restoration.

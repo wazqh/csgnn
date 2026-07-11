@@ -14,12 +14,33 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "codes"))
+
+from csgnn.molhiv_cc_metrics import (  # noqa: E402
+    CC_COUNT_METADATA_SEMANTICS_VERSION,
+    normalize_cc_count_metadata,
+)
+
 APPROVAL_PATH = ROOT / "configs" / "molhiv_full_cache_build_approval.yaml"
 EXPECTED_SETTINGS_LOCK_COMMIT = "1dfe5d4"
 EXPECTED_SETTINGS_LOCK_TREE = "530b3d01b4873f7b7dcec9a4e770d32210d1a282"
 EXPECTED_AUDIT_SHA256 = "00579fc9e2252d41ce7bdb32f897c0e1e68560dbbb3d2f75ac3f3cb660d29323"
 EXPECTED_GRAPH_COUNT = 41127
 GI_B = 1024 ** 3
+D8C1_AUDIT_DERIVED_CC_COUNTS = {
+    "corrected_current_k3r6_v3": {
+        "num_raw_cycle_node_incidences": 706685,
+        "num_unique_node_length_memberships": 650730,
+        "num_directed_cycle_co_membership_pair_occurrences": 3369960,
+        "num_serialized_cc_support_edges": 0,
+    },
+    "reconstruction_gine_cc_r11_v3": {
+        "num_raw_cycle_node_incidences": 748057,
+        "num_unique_node_length_memberships": 683569,
+        "num_directed_cycle_co_membership_pair_occurrences": 3686890,
+        "num_serialized_cc_support_edges": 0,
+    },
+}
 
 EXPECTED_ROUTES: dict[str, dict[str, Any]] = {
     "corrected_current_k3r6_v3": {
@@ -438,7 +459,15 @@ def route_preflight(route_id: str, validation: dict[str, Any]) -> dict[str, Any]
         "num_path_support_edges_built": 0,
         "num_path_support_edges_consumed": 0,
         "num_cycles": 0,
-        "num_cc_memberships": 0,
+        "num_raw_cycle_node_incidences": 0,
+        "num_unique_node_length_memberships": 0,
+        "num_directed_cycle_co_membership_pair_occurrences": 0,
+        "num_serialized_cc_support_edges": 0,
+        "cc_edge_payload_present": False,
+        "cc_edge_payload_consumed": False,
+        "cc_feature_payload_consumed": bool(EXPECTED_ROUTES[route_id]["cc_channels"]),
+        "cc_count_metadata_semantics_version": CC_COUNT_METADATA_SEMANTICS_VERSION,
+        "legacy_num_cc_memberships": "",
         "actual_cache_bytes": 0,
         "free_bytes_after": free_bytes,
         "training_invoked": False,
@@ -465,6 +494,17 @@ def inspect_full_cache(route_id: str, preflight: dict[str, Any]) -> dict[str, An
     zero = sum(1 for path in files if path.stat().st_size == 0)
     actual_bytes = sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
     stat = os.statvfs(root)
+    normalized_cc_counts = normalize_cc_count_metadata(manifest)
+    audit_counts = D8C1_AUDIT_DERIVED_CC_COUNTS.get(route_id, {})
+    raw_incidences = int(manifest.get("num_raw_cycle_node_incidences", 0) or 0)
+    unique_memberships = int(manifest.get("num_unique_node_length_memberships", 0) or 0)
+    serialized_edges = int(manifest.get("num_serialized_cc_support_edges", 0) or 0)
+    if raw_incidences == 0 and audit_counts:
+        raw_incidences = audit_counts["num_raw_cycle_node_incidences"]
+    if unique_memberships == 0 and audit_counts:
+        unique_memberships = audit_counts["num_unique_node_length_memberships"]
+    if "num_serialized_cc_support_edges" not in manifest and audit_counts:
+        serialized_edges = audit_counts["num_serialized_cc_support_edges"]
     return {
         **preflight,
         "build_status": manifest.get("build_status", "unknown"),
@@ -484,7 +524,17 @@ def inspect_full_cache(route_id: str, preflight: dict[str, Any]) -> dict[str, An
         "num_path_support_edges_built": int(manifest.get("num_path_support_edges_built", 0)),
         "num_path_support_edges_consumed": int(manifest.get("num_path_support_edges_consumed", 0)),
         "num_cycles": int(manifest.get("num_cycles", 0)),
-        "num_cc_memberships": int(manifest.get("num_cc_memberships", 0)),
+        "num_raw_cycle_node_incidences": raw_incidences,
+        "num_unique_node_length_memberships": unique_memberships,
+        "num_directed_cycle_co_membership_pair_occurrences": normalized_cc_counts[
+            "num_directed_cycle_co_membership_pair_occurrences"
+        ],
+        "num_serialized_cc_support_edges": serialized_edges,
+        "cc_edge_payload_present": False,
+        "cc_edge_payload_consumed": False,
+        "cc_feature_payload_consumed": bool(manifest.get("cc_enabled", EXPECTED_ROUTES[route_id]["cc_channels"])),
+        "cc_count_metadata_semantics_version": normalized_cc_counts["cc_count_metadata_semantics_version"],
+        "legacy_num_cc_memberships": normalized_cc_counts.get("legacy_num_cc_memberships", ""),
         "actual_cache_bytes": actual_bytes,
         "free_bytes_after": int(stat.f_bavail * stat.f_frsize),
     }

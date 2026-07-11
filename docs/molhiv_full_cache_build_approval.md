@@ -64,6 +64,27 @@ This is cache-build-only approval because the bounded smoke validates preprocess
 
 The cache identity is semantic. Timestamps, result paths, and runtime labels are not part of the semantic cache identity.
 
+## CC Count Metadata
+
+D.8C clarifies count metadata terminology without rebuilding or mutating the existing V3 caches. The focused specification is `docs/molhiv_cc_metadata_semantics.md`.
+
+There are three distinct CC quantities:
+
+- `num_raw_cycle_node_incidences`: `sum(len(c) for c in C)`.
+- `num_unique_node_length_memberships`: nonzero count in the binary node-by-cycle-length feature matrix.
+- `num_directed_cycle_co_membership_pair_occurrences`: `sum(len(c) * (len(c) - 1) for c in C)`.
+
+Existing full V3 manifests retain the legacy field `num_cc_memberships`. That field is a deprecated alias for `num_directed_cycle_co_membership_pair_occurrences`, not a raw incidence count and not a serialized edge count. Future manifests write the precise fields, `num_serialized_cc_support_edges=0`, and `cc_count_metadata_semantics_version=2`.
+
+The current V3 artifacts serialize node-level `cc_features` only. They contain no CC support-edge payload, and the model consumes `Data.ccfeat`, not CC edge tensors. Therefore predictions, preprocessing tensors, cache schema version 3, preprocessing version `molhiv_cem_v3_semantic_cache`, cache roots, and config hashes are unchanged. No cache rebuild is required for this metadata fix.
+
+D.8C-1 normalized full-cache values are:
+
+- corrected K3/R6: raw incidences `706685`, unique node-length memberships `650730`, directed co-membership pair occurrences `3369960`, serialized CC support edges `0`.
+- reconstruction R11: raw incidences `748057`, unique node-length memberships `683569`, directed co-membership pair occurrences `3686890`, serialized CC support edges `0`.
+
+Semantic safety does not approve execution. `seed0_integration_semantically_safe=true`, but `seed0_integration_approved=false` and `gpu_training_ready=false`.
+
 ## Storage Preflight
 
 Before a full cache build, the shell runner validates the approval and prints:

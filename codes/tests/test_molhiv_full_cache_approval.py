@@ -134,6 +134,21 @@ def test_preflight_estimate_derives_from_bounded_smoke_and_formula_is_conservati
     assert "/prepared_v3/" in preflight["cache_root"]
 
 
+def test_full_cache_approval_audit_uses_precise_cc_count_fields():
+    validation = approval.validate_payload(_payload(), route="corrected_current_k3r6_v3")
+    preflight = approval.route_preflight("corrected_current_k3r6_v3", validation)
+    assert "num_cc_memberships" not in preflight
+    for field in (
+        "num_raw_cycle_node_incidences",
+        "num_unique_node_length_memberships",
+        "num_directed_cycle_co_membership_pair_occurrences",
+        "num_serialized_cc_support_edges",
+        "cc_count_metadata_semantics_version",
+        "legacy_num_cc_memberships",
+    ):
+        assert field in preflight
+
+
 def test_preflight_insufficient_disk_and_active_lock_reject_before_build():
     validation = approval.validate_payload(_payload(), route="corrected_current_k3r6_v3")
     original_statvfs = approval.os.statvfs
