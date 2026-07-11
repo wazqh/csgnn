@@ -1,0 +1,185 @@
+settings_lock_schema_version: 1
+
+evidence_classes:
+  - executed_artifact
+  - executable_code
+  - paper_text
+  - placeholder_or_stub
+  - related_dataset_code
+  - inference
+
+allowed_statuses:
+  - confirmed
+  - functionally_equivalent
+  - material_mismatch
+  - paper_only
+  - inferred
+  - unknown
+  - contradictory
+  - not_applicable
+
+global_approvals:
+  full_cache_build_approved: false
+  seed0_integration_approved: false
+  gpu_training_approved: false
+
+profiles:
+  current_historical_doublehop_verified:
+    purpose: "Exact already-completed K3/R6 historical-current implementation in the repaired runner."
+    historical_reference: true
+    deprecated_for_new_evidence: true
+    performance_rerun_allowed: false
+    paper_reproduction: false
+    performance_run_approved: false
+    fields:
+      dataset_name: {value: "ogbg-molhiv", status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      dataset_release: {value: "ogb-1.3.6-ogbg-molhiv", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:DATASET_RELEASE", confidence: high, directly_recovered: true, inferred: false}
+      split_protocol: {value: "official_ogb", status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      split_sizes: {value: {train: 32901, valid: 4113, test: 4113}, status: confirmed, evidence_class: executed_artifact, source: "docs/data_sources/ogbg_molhiv.json", confidence: high, directly_recovered: true, inferred: false}
+      label_masking: {value: "mask NaN labels before BCE/evaluator", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:mask_nan_labels", confidence: high, directly_recovered: true, inferred: false}
+      num_tasks: {value: 1, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:canonical_training_config", confidence: high, directly_recovered: true, inferred: false}
+      task_type: {value: "binary graph classification", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:canonical_training_config", confidence: high, directly_recovered: true, inferred: false}
+      evaluator: {value: "ogbg-molhiv", status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      metric: {value: "rocauc", status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      backbone: {value: "GINE", status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      atom_encoder: {value: true, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE", confidence: high, directly_recovered: true, inferred: false}
+      bond_encoder: {value: true, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE", confidence: high, directly_recovered: true, inferred: false}
+      virtual_node: {value: false, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE", confidence: high, directly_recovered: true, inferred: false}
+      num_layers: {value: 3, status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      hidden_dim: {value: 64, status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      dropout: {value: 0.0, status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      pooling_readout: {value: "global_mean_pool", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE.forward", confidence: high, directly_recovered: true, inferred: false}
+      classifier_mlp: {value: "linear_hidden_to_1", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE", confidence: high, directly_recovered: true, inferred: false}
+      lstm: {value: false, status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:_UNSUPPORTED", confidence: high, directly_recovered: true, inferred: false}
+      variant: {value: "full_cem_bfs_cc", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:MOLHIV_CONTRACTS", confidence: high, directly_recovered: true, inferred: false}
+      original_one_hop_handling: {value: "original GINE one-hop plus duplicate PathMask hop 1", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:full_cem_bfs_cc", confidence: high, directly_recovered: true, inferred: false}
+      path_support_semantics: {value: "bfs_exact_hops_1_to_K", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:full_cem_bfs_cc", confidence: high, directly_recovered: true, inferred: false}
+      path_hops: {value: [1, 2, 3], status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:full_cem_bfs_cc", confidence: high, directly_recovered: true, inferred: false}
+      path_aggregation: {value: "sum", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:full_cem_bfs_cc", confidence: high, directly_recovered: true, inferred: false}
+      path_normalization: {value: "none", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/cem_adapters.py:HopStratifiedAdapter", confidence: high, directly_recovered: true, inferred: false}
+      cc_bins: {value: [3, 4, 5, 6], status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:full_cem_bfs_cc", confidence: high, directly_recovered: true, inferred: false}
+      cc_channels: {value: ["binary", "log1p_count"], status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:full_cem_bfs_cc", confidence: high, directly_recovered: true, inferred: false}
+      structural_placement: {value: "post_backbone_once", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:full_cem_bfs_cc", confidence: high, directly_recovered: true, inferred: false}
+      cache_schema_requirement: {value: 2, status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      epochs: {value: 50, status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      batch_size: {value: 32, status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      optimizer: {value: "Adam", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:canonical_training_config", confidence: high, directly_recovered: true, inferred: false}
+      learning_rate: {value: 0.001, status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      weight_decay: {value: 0.0, status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      early_stopping_patience: {value: 10, status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      selection_metric: {value: "valid_rocauc", status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      checkpoint_selection_split: {value: "valid", status: confirmed, evidence_class: executed_artifact, source: "results/molhiv/convergence_core_v2/molhiv_convergence_pilot_runs.csv", confidence: high, directly_recovered: true, inferred: false}
+      test_policy: {value: "exactly_once_after_validation_best_restore", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:canonical_training_config", confidence: high, directly_recovered: true, inferred: false}
+
+  current_corrected_k3r6_verified:
+    purpose: "Repaired current Full CEM implementation."
+    implementation_verified: true
+    paper_reproduction: false
+    performance_run_approved: false
+    full_cache_build_approved: false
+    fields:
+      dataset_name: {value: "ogbg-molhiv", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:DATASET_NAME", confidence: high, directly_recovered: true, inferred: false}
+      dataset_release: {value: "ogb-1.3.6-ogbg-molhiv", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:DATASET_RELEASE", confidence: high, directly_recovered: true, inferred: false}
+      split_protocol: {value: "official_ogb", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:load_dataset", confidence: high, directly_recovered: true, inferred: false}
+      split_sizes: {value: {train: 32901, valid: 4113, test: 4113}, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:_split_size_config", confidence: high, directly_recovered: true, inferred: false}
+      evaluator: {value: "ogbg-molhiv", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:load_dataset", confidence: high, directly_recovered: true, inferred: false}
+      metric: {value: "rocauc", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:evaluator_rocauc", confidence: high, directly_recovered: true, inferred: false}
+      backbone: {value: "GINE", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE", confidence: high, directly_recovered: true, inferred: false}
+      atom_encoder: {value: true, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE", confidence: high, directly_recovered: true, inferred: false}
+      bond_encoder: {value: true, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE", confidence: high, directly_recovered: true, inferred: false}
+      variant: {value: "corrected_full_cem_K3_R6", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:corrected_full_cem_K3_R6", confidence: high, directly_recovered: true, inferred: false}
+      original_one_hop_handling: {value: "original GINE one-hop only", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:corrected_full_cem_K3_R6", confidence: high, directly_recovered: true, inferred: false}
+      path_support_semantics: {value: "bfs_exact_hops_2_to_K", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:corrected_full_cem_K3_R6", confidence: high, directly_recovered: true, inferred: false}
+      path_hops: {value: [2, 3], status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:v3_structural_preprocessing_spec", confidence: high, directly_recovered: true, inferred: false}
+      path_aggregation: {value: "mean", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:corrected_full_cem_K3_R6", confidence: high, directly_recovered: true, inferred: false}
+      path_normalization: {value: "LayerNorm", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:corrected_full_cem_K3_R6", confidence: high, directly_recovered: true, inferred: false}
+      path_gate: {value: true, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE", confidence: high, directly_recovered: true, inferred: false}
+      cc_bins: {value: [3, 4, 5, 6], status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:v3_structural_preprocessing_spec", confidence: high, directly_recovered: true, inferred: false}
+      cc_channels: {value: ["binary", "log1p_count"], status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:v3_structural_preprocessing_spec", confidence: high, directly_recovered: true, inferred: false}
+      cc_normalization_gate: {value: true, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE", confidence: high, directly_recovered: true, inferred: false}
+      structural_placement: {value: "post_backbone_once", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:corrected_full_cem_K3_R6", confidence: high, directly_recovered: true, inferred: false}
+      cache_schema_requirement: {value: 3, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:v3_structural_preprocessing_spec", confidence: high, directly_recovered: true, inferred: false}
+      preprocessing_id: {value: "bfs_exact_hops_2_3__cc_len3_6_binary_logcount", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:v3_structural_preprocessing_spec", confidence: high, directly_recovered: true, inferred: false}
+      require_complete_cache: {value: true, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:prepare_dataset", confidence: high, directly_recovered: true, inferred: false}
+      selection_metric: {value: "valid_rocauc", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:canonical_training_config", confidence: high, directly_recovered: true, inferred: false}
+      test_policy: {value: "exactly_once_after_validation_best_restore", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:canonical_training_config", confidence: high, directly_recovered: true, inferred: false}
+
+  paper_text_literal:
+    purpose: "Only values explicitly stated in the paper text or paper tables; unknowns stay null."
+    paper_reproduction: false
+    performance_run_approved: false
+    fields:
+      dataset_name: {value: "ogbg-molhiv", status: paper_only, evidence_class: paper_text, source: "paper MolHIV table/prose; no recovered local execution artifact", confidence: medium, directly_recovered: false, inferred: false}
+      reported_simple_gnn: {value: 75.58, status: paper_only, evidence_class: paper_text, source: "paper MolHIV result table; no recovered local execution artifact", confidence: medium, directly_recovered: false, inferred: false}
+      reported_csgnn_without_cs: {value: 78.52, status: paper_only, evidence_class: paper_text, source: "paper MolHIV result table; no recovered local execution artifact", confidence: medium, directly_recovered: false, inferred: false}
+      reported_csgnn_final: {value: 82.22, status: paper_only, evidence_class: paper_text, source: "paper MolHIV result table; no recovered local execution artifact", confidence: medium, directly_recovered: false, inferred: false}
+      backbone: {value: "GIN", status: paper_only, evidence_class: paper_text, source: "paper MolHIV prose; exact local implementation unrecovered", confidence: medium, directly_recovered: false, inferred: false}
+      feature_formula: {value: "Feature_i = ENCODE(CC_k(v))", status: paper_only, evidence_class: paper_text, source: "paper Section 4.4 prose; exact local implementation unrecovered", confidence: medium, directly_recovered: false, inferred: false}
+      k: {value: 11, status: paper_only, evidence_class: paper_text, source: "paper k-sensitivity/result context; exact control semantics unresolved", confidence: low, directly_recovered: false, inferred: false}
+      split_protocol: {value: null, status: unknown, evidence_class: paper_text, source: "paper language ambiguous between predefined split and TU 10-fold context", confidence: none, directly_recovered: false, inferred: false}
+      dataset_release: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      dataset_checksum_or_provenance: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      split_sizes: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      hidden_dim: {value: null, status: unknown, evidence_class: paper_text, source: "paper search space mentions 32/64 but selected executed value unrecovered", confidence: none, directly_recovered: false, inferred: false}
+      dropout: {value: null, status: unknown, evidence_class: paper_text, source: "paper search space mentions 0/0.5 but selected executed value unrecovered", confidence: none, directly_recovered: false, inferred: false}
+      batch_size: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      epochs: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      early_stopping_patience: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      optimizer: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      learning_rate: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      weight_decay: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      scheduler: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      warmup: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      lstm: {value: null, status: unknown, evidence_class: paper_text, source: "paper/table search did not recover executed MolHIV LSTM setting", confidence: none, directly_recovered: false, inferred: false}
+      path_channel_used: {value: null, status: unknown, evidence_class: paper_text, source: "paper MolHIV prose emphasizes Section 4.4 feature; 82.22 path use is not resolved", confidence: none, directly_recovered: false, inferred: false}
+      path_cycle_order: {value: null, status: unknown, evidence_class: paper_text, source: "path-first/cycle-first text not linked to recovered 82.22 artifact", confidence: none, directly_recovered: false, inferred: false}
+      k11_semantics: {value: null, status: unknown, evidence_class: paper_text, source: "paper k=11 does not resolve path length, cycle length, bins, radius, or depth", confidence: none, directly_recovered: false, inferred: false}
+      feature_i_semantics: {value: null, status: unknown, evidence_class: paper_text, source: "Feature_i index meaning unrecovered: identity, length, class, bucket, or other", confidence: none, directly_recovered: false, inferred: false}
+      selection_policy: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      test_policy: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      seed_protocol: {value: null, status: unknown, evidence_class: paper_text, source: "no recovered paper-execution artifact", confidence: none, directly_recovered: false, inferred: false}
+      result_82_22_provenance: {value: null, status: unknown, evidence_class: paper_text, source: "paper number only; no raw run CSV/config/checkpoint/log/split/test trace", confidence: none, directly_recovered: false, inferred: false}
+
+  reconstruction_gine_cc_lenbin_r11_v1:
+    purpose: "Current explicit non-exact reconstruction of a length-bin R11 hypothesis."
+    not_exact_reproduction: true
+    reproduction_fidelity: "plausible_nonexact_reconstruction"
+    paper_reproduction: false
+    performance_run_approved: false
+    full_cache_build_approved: false
+    fields:
+      dataset_name: {value: "ogbg-molhiv", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:DATASET_NAME", confidence: high, directly_recovered: true, inferred: false}
+      dataset_release: {value: "ogb-1.3.6-ogbg-molhiv", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:DATASET_RELEASE", confidence: high, directly_recovered: true, inferred: false}
+      split_protocol: {value: "official_ogb", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:load_dataset", confidence: high, directly_recovered: true, inferred: false}
+      evaluator: {value: "ogbg-molhiv", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:load_dataset", confidence: high, directly_recovered: true, inferred: false}
+      backbone: {value: "GINE", status: material_mismatch, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:reconstruction_gine_cc_lenbin_R11", confidence: high, directly_recovered: true, inferred: false}
+      atom_encoder: {value: true, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE", confidence: high, directly_recovered: true, inferred: false}
+      bond_encoder: {value: true, status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:MolHIVGINE", confidence: high, directly_recovered: true, inferred: false}
+      variant: {value: "reconstruction_gine_cc_lenbin_R11", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:reconstruction_gine_cc_lenbin_R11", confidence: high, directly_recovered: true, inferred: false}
+      path_support_semantics: {value: "none", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:reconstruction_gine_cc_lenbin_R11", confidence: high, directly_recovered: true, inferred: false}
+      path_hops: {value: [], status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:v3_structural_preprocessing_spec", confidence: high, directly_recovered: true, inferred: false}
+      cc_bins: {value: [4, 5, 6, 7, 8, 9, 10, 11], status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:v3_structural_preprocessing_spec", confidence: high, directly_recovered: true, inferred: false}
+      cc_channels: {value: ["binary"], status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:v3_structural_preprocessing_spec", confidence: high, directly_recovered: true, inferred: false}
+      structural_placement: {value: "post_backbone_once", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:reconstruction_gine_cc_lenbin_R11", confidence: high, directly_recovered: true, inferred: false}
+      preprocessing_id: {value: "path_none__cc_len4_11_binary", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:v3_structural_preprocessing_spec", confidence: high, directly_recovered: true, inferred: false}
+      feature_formula_mapping: {value: "cycle-length binary bins, not recovered Feature_i identity semantics", status: inferred, evidence_class: inference, source: "Phase D.6 explicit reconstruction contract, not paper execution", confidence: medium, directly_recovered: false, inferred: true, rationale: "Chosen as an explicit hypothesis because exact MolHIV Feature_i semantics are unrecovered; not derived from test ROC-AUC."}
+      selection_metric: {value: "valid_rocauc", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:canonical_training_config", confidence: high, directly_recovered: true, inferred: false}
+      test_policy: {value: "exactly_once_after_validation_best_restore", status: confirmed, evidence_class: executable_code, source: "codes/experiments/run_molhiv.py:canonical_training_config", confidence: high, directly_recovered: true, inferred: false}
+      reproduction_fidelity: {value: "plausible_nonexact_reconstruction", status: confirmed, evidence_class: executable_code, source: "codes/csgnn/molhiv_contracts.py:reconstruction_gine_cc_lenbin_R11", confidence: high, directly_recovered: true, inferred: false}
+
+critical_historical_settings:
+  - split_protocol
+  - backbone
+  - feature_i_semantics
+  - path_channel_used
+  - k11_semantics
+  - batch_size
+  - hidden_dim
+  - dropout
+  - epochs
+  - optimizer
+  - learning_rate
+  - selection_policy
+  - test_policy
+  - seed_protocol
+  - result_82_22_provenance

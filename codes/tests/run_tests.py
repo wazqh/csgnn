@@ -7,6 +7,11 @@ import traceback
 from pathlib import Path
 
 
+REQUIRED_TEST_FILES = {
+    "test_molhiv_settings_lock.py",
+}
+
+
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
@@ -26,6 +31,10 @@ def main() -> int:
     test_dir = repo_root / "codes" / "tests"
     failures: list[tuple[Path, str, BaseException]] = []
     count = 0
+
+    missing_required = REQUIRED_TEST_FILES - {path.name for path in test_dir.glob("test_*.py")}
+    if missing_required:
+        raise RuntimeError(f"Missing required test modules: {sorted(missing_required)}")
 
     for path in sorted(test_dir.glob("test_*.py")):
         module = _load_module(path)
