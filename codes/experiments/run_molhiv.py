@@ -119,6 +119,9 @@ RUN_FIELDS = [
     "numpy_version", "rdkit_distribution", "rdkit_version", "ogb_version", "torch_version", "pyg_version",
     "environment_abi_status", "environment_preflight_passed",
     "smoke_only", "integration_smoke", "exclude_from_final_summary", "limit_graphs", "legacy_fidelity",
+    "integration_only", "exclude_from_performance_claims", "decision_allowed", "decision_status",
+    "expected_run_count", "test_descriptive_only",
+    "scientific_label", "paper_reproduction",
     "pilot_only", "configuration_selection_source", "test_used_for_configuration_selection",
     "epoch_budget_previous", "epoch_budget_current", "epoch_budget_change_reason",
     "target_num_params", "actual_num_params", "absolute_param_difference",
@@ -3372,6 +3375,8 @@ def parameter_match_metadata(model: nn.Module, variant: str, target_num_params: 
 
 
 def protocol_name(args: argparse.Namespace) -> str:
+    if getattr(args, "protocol_override", ""):
+        return str(args.protocol_override)
     if args.smoke:
         return "smoke"
     if args.integration_smoke:
@@ -3391,6 +3396,7 @@ def is_pilot_run(args: argparse.Namespace) -> bool:
         args.track == "unified_cem"
         and not args.smoke
         and not args.integration_smoke
+        and not getattr(args, "integration_only", False)
         and not args.convergence_pilot
         and not getattr(args, "final_run", False)
     )
@@ -3950,9 +3956,17 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             **env_meta,
             "smoke_only": bool(args.smoke or args.integration_smoke),
             "integration_smoke": bool(args.integration_smoke),
-            "exclude_from_final_summary": bool(args.smoke or args.integration_smoke or args.convergence_pilot or is_pilot_run(args)),
+            "exclude_from_final_summary": bool(args.smoke or args.integration_smoke or args.convergence_pilot or is_pilot_run(args) or getattr(args, "integration_only", False)),
             "limit_graphs": args.limit_graphs or "",
             "legacy_fidelity": "partial" if args.track == "legacy_reproduction" else "",
+            "integration_only": bool(getattr(args, "integration_only", False)),
+            "exclude_from_performance_claims": bool(getattr(args, "exclude_from_performance_claims", False)),
+            "decision_allowed": bool(getattr(args, "decision_allowed", False)),
+            "decision_status": "not_applicable" if getattr(args, "integration_only", False) else "",
+            "expected_run_count": int(getattr(args, "expected_run_count", 0) or 0),
+            "test_descriptive_only": bool(getattr(args, "test_descriptive_only", False) or getattr(args, "integration_only", False)),
+            "scientific_label": getattr(args, "scientific_label", ""),
+            "paper_reproduction": bool(getattr(args, "paper_reproduction", False)),
             "pilot_only": bool(args.convergence_pilot or is_pilot_run(args)),
             "configuration_selection_source": "validation_curve_audit_v1" if protocol == "convergence_pilot_v2" else "predefined_or_validation",
             "test_used_for_configuration_selection": False,
@@ -4381,7 +4395,9 @@ def paired_effect_output_path(args: argparse.Namespace) -> Path | None:
 def learning_curve_path(args: argparse.Namespace, runs_path: Path) -> Path:
     molhiv_root = Path(args.save_dir).parents[0] if Path(args.save_dir).name != "molhiv" else Path(args.save_dir)
     out = molhiv_root / "learning_curves"
-    if args.convergence_pilot:
+    if getattr(args, "integration_only", False) and getattr(args, "study_id", "") == "molhiv_seed0_integration_v3":
+        name = "integration_v3_seed0_learning_curves.csv"
+    elif args.convergence_pilot:
         name = f"{Path(args.save_dir).name}_learning_curves.csv"
     else:
         name = runs_path.stem.replace("_runs", "_learning_curves") + runs_path.suffix
@@ -4431,12 +4447,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--integration_smoke", action="store_true")
     parser.add_argument("--convergence_pilot", action="store_true")
     parser.add_argument("--convergence_protocol", default="")
+    parser.add_argument("--protocol_override", choices=["integration_v3"], default="")
     parser.add_argument("--final_run", action="store_true")
     parser.add_argument("--early_stopping_patience", type=int, default=0)
     parser.add_argument("--dry_run", action="store_true")
     parser.add_argument("--print_command_matrix", action="store_true")
     parser.add_argument("--resume", action="store_true", help="Resume only a compatible incomplete run.")
     parser.add_argument("--skip_completed", action="store_true", help="Reuse a strictly validated completion record; no model/training/test execution.")
+    parser.add_argument("--integration_only", action="store_true")
+    parser.add_argument("--exclude_from_performance_claims", action="store_true")
+    parser.add_argument("--decision_allowed", action="store_true")
+    parser.add_argument("--expected_run_count", type=int, default=0)
+    parser.add_argument("--test_descriptive_only", action="store_true")
+    parser.add_argument("--scientific_label", default="")
+    parser.add_argument("--paper_reproduction", action="store_true")
     parser.add_argument("--allow_dirty_worktree", action="store_true", help="Development smoke only; prohibited for official/full performance protocols.")
     parser.add_argument("--limit_graphs", type=int, default=None)
     parser.add_argument("--save_dir", default=str(REPO_ROOT / "results" / "molhiv" / "pilot"))

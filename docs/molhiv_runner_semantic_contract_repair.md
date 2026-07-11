@@ -44,9 +44,11 @@ The MolHIV runner resolves only explicit `MolHIVVariantContract` objects. Enable
 
 Rejected names include `legacy_csgnn_original`, CP-named PathMask or Full-CEM variants, unsupported cycle feature controls, LSTM/residual variants, `paperlike_csgnn_without_cs`, `paperlike_gin_cc_R11`, and unresolved R11 corrected labels. Rejections raise before dataset loading and refuse silent backend fallback.
 
-## 6. Disabled shell modes
+## 6. Shell modes
 
-Historical and misleading shell labels now fail closed, including `legacy-smoke`, old parity modes, old integration/pilot/convergence modes, and historical V2 cache builders. The corrected/reconstruction full-cache V3 labels are now enabled only as CPU cache-build-only modes after approval validation. Performance labels remain disabled.
+Historical and misleading shell labels fail closed, including `legacy-smoke`, old parity modes, old route-specific integration labels, old pilot/convergence modes, and historical V2 cache builders. The corrected/reconstruction full-cache V3 labels are enabled only as CPU cache-build-only modes after approval validation.
+
+D.9A adds one scoped enabled performance mode: `integration-seed0-v3`. It is limited to the exact three-run seed-0 matrix in `configs/molhiv_seed0_integration_approval.yaml`, requires complete V3 caches, requires CUDA at execution time, refuses CPU fallback, and writes only to `results/molhiv/integration_v3_seed0/` and `logs/molhiv/integration_v3_seed0/`. Route-specific corrected/reconstruction integration placeholders, pilot modes, and final modes remain disabled.
 
 ## 7. V3 cache lifecycle
 
@@ -90,12 +92,13 @@ Configuration decisions are validation-only. Test metrics are descriptive after 
 - Approved CPU-only full V3 cache construction for the corrected K3/R6 route.
 - Approved CPU-only full V3 cache construction for the non-exact reconstruction R11 route.
 - Read-only full V3 cache validation for those exact routes.
+- Scoped seed-0 GPU integration through `integration-seed0-v3` only, after approval validation and manual D.9B execution.
 - Unit tests and audits.
 
 ## 12. Current prohibited operations
 
-- GPU training.
-- Seed-0 performance integration.
+- GPU training outside the scoped seed-0 integration mode.
+- Route-specific seed-0 performance integration placeholders.
 - Three-seed pilots.
 - Final seeds.
 - Exact reproduction claims.

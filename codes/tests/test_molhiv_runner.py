@@ -2599,6 +2599,7 @@ def test_describe_modes_json_has_every_registered_mode_exactly_once():
         "validate-reconstruction-r11-v3",
         "preflight-corrected-k3r6-v3",
         "preflight-reconstruction-r11-v3",
+        "integration-seed0-v3",
         "legacy-smoke",
         "molhiv-parity-integration-seed0",
         "molhiv-parity-pilot-seeds012",
@@ -2621,10 +2622,12 @@ def test_describe_modes_json_has_every_registered_mode_exactly_once():
         "HISTORICAL_AUDIT_ONLY",
         "DISABLED_UNDERDETERMINED",
         "FUTURE_GATED",
+        "ENABLED_INTEGRATION",
     }
     assert all(row["mode_class"] in allowed_classes for row in rows)
     assert not any(row["mode_class"] == "ENABLED_PERFORMANCE" for row in rows)
-    assert not any(row["enabled"] and row["device"] == "cuda" for row in rows)
+    cuda_enabled = [row for row in rows if row["enabled"] and row["device"] == "cuda"]
+    assert [row["mode"] for row in cuda_enabled] == ["integration-seed0-v3"]
 
 
 def test_describe_alias_matches_describe_modes():
@@ -2730,9 +2733,10 @@ def test_no_successful_shell_mode_is_enabled_performance():
     rows = _described_modes()
     enabled = [row for row in rows if row["enabled"]]
     assert enabled
-    assert all(row["training"] is False for row in enabled)
+    training_enabled = [row for row in enabled if row["training"]]
+    assert [row["mode"] for row in training_enabled] == ["integration-seed0-v3"]
     assert all(row["mode_class"] != "ENABLED_PERFORMANCE" for row in enabled)
-    assert all(row["device"] == "cpu" for row in enabled)
+    assert all(row["device"] == "cpu" or row["mode"] == "integration-seed0-v3" for row in enabled)
 
 
 def test_full_cache_modes_are_enabled_cpu_only_cache_only_and_not_cuda_preflight():

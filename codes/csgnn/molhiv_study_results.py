@@ -20,6 +20,7 @@ PERFORMANCE_PROTOCOLS = frozenset({
     "corrected_pilot_v3",
     "reconstruction_integration_v3",
     "reconstruction_pilot_v3",
+    "integration_v3",
     "final",
     "official_ogb_split",
 })
@@ -628,6 +629,7 @@ def planned_study_records(path_radius: int = 3, cycle_radius: int = 6, *, create
         ("not_applicable", "molhiv-parity-integration-seed0", "not_applicable", "not_applicable", [], [], 0, 0),
         ("not_applicable", "molhiv-parity-pilot-seeds012", "not_applicable", "not_applicable", [], [], 0, 0),
         ("not_applicable", "precompute-pilot-caches", "not_applicable", "not_applicable", ["ccfeat_binary_count", "pathmask_bfs", "full_cem_bfs_cc"], [], 0, 0),
+        ("molhiv_seed0_integration_v3", "integration-seed0-v3", "integration_v3", "molhiv_seed0_integration_v3", ["base", "corrected_full_cem_K3_R6", "reconstruction_gine_cc_lenbin_R11"], [0], 1, 10),
     ]
     records = []
     for study_id, mode, protocol, comparison_group, variants, seeds, epochs, patience in modes:

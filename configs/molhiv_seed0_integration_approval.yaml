@@ -1,0 +1,162 @@
+approval_schema_version: 1
+approval_status: approved_seed0_integration_only
+approval_scope: exact_three_run_matrix_only
+
+approved_study_id: molhiv_seed0_integration_v3
+approved_comparison_group_id: molhiv_seed0_integration_v3
+approved_protocol: integration_v3
+
+approval_parent_commit: fd281f41a76dc7d87a84e47ad72e63f2215b923e
+approval_parent_tree: 5e4f9dccd3fd30fd2ceb4c7add0e99739e4915a9
+
+settings_lock_file: configs/molhiv_settings_lock.yaml
+settings_lock_file_sha256: d3a4a7cc462e788f7c150779b3c04592d55f43e75548e6d694b09cafaf625770
+
+full_cache_approval_file: configs/molhiv_full_cache_build_approval.yaml
+full_cache_approval_file_sha256: 202b1c0ab27344e9e455c4562c7e5d36f82b5467e2ea54783ac74da0207d0930
+
+corrected_cache_audit_path: results/molhiv/cache_build_audit/corrected_current_k3r6_v3_precompute_audit.json
+corrected_cache_audit_sha256: 9e68323c01dcec07db3d89bffe94639344c7f1c72d80034a29f22b4f2a0bacf6
+
+reconstruction_cache_audit_path: results/molhiv/cache_build_audit/reconstruction_gine_cc_r11_v3_precompute_audit.json
+reconstruction_cache_audit_sha256: 2751ea72768c0e98fd396a65e1cef93a8400ae926027af57cccfdec4e3f35595
+
+cc_payload_audit_path: results/molhiv/cache_build_audit/molhiv_cc_payload_semantics_audit.json
+cc_payload_audit_sha256: b491599962d693cc23632cb282bd00db5a0644784636a3d695b0918ac47403bd
+
+cc_metadata_fix_commit: fd281f41a76dc7d87a84e47ad72e63f2215b923e
+
+paper_exact_reproduction_approved: false
+paper_nonexact_reconstruction_label_required: true
+
+seed0_integration_approved: true
+seed0_gpu_execution_approved: true
+
+pilot_approved: false
+final_seed_approved: false
+general_gpu_training_approved: false
+
+approved_matrix:
+  study_id: molhiv_seed0_integration_v3
+  comparison_group_id: molhiv_seed0_integration_v3
+  protocol: integration_v3
+  track: unified_cem
+  dataset: ogbg-molhiv
+  dataset_split: official OGB
+  split_protocol: official_ogb
+  split_sizes: {train: 32901, valid: 4113, test: 4113}
+  evaluator: official OGB Evaluator
+  evaluator_name: ogbg-molhiv
+  backbone_implementation: GINE
+  seed_values: [0]
+  expected_run_count: 3
+  max_epochs: 1
+  early_stopping_patience: 10
+  checkpoint_every: 1
+  selection_metric: valid_rocauc
+  checkpoint_selection_split: valid
+  test_policy: exactly_once_after_validation_best_restore
+  test_used_for_configuration_selection: false
+  test_descriptive_only: true
+  integration_only: true
+  exclude_from_final_summary: true
+  exclude_from_performance_claims: true
+  decision_allowed: false
+  decision_status: not_applicable
+  paper_reproduction: false
+  small_sample_warning: true
+  variants:
+    - variant: base
+      scientific_label: current_gine_control
+      path_radius_K: 3
+      cycle_radius_R: 6
+      cache_state: none
+      cache_provenance_status: not_applicable
+      paper_reproduction: false
+    - variant: corrected_full_cem_K3_R6
+      route_id: corrected_current_k3r6_v3
+      scientific_label: corrected_current_evaluation
+      path_radius_K: 3
+      cycle_radius_R: 6
+      cache_schema_version: 3
+      preprocessing_id: bfs_exact_hops_2_3__cc_len3_6_binary_logcount
+      config_hash: bf54ae7e5938d1708093e7c098f5aa145e5f7e672879664259b0914e4771306c
+      cache_root: /data3/qhu/CSGNN/cache/molhiv/prepared_v3/bfs_exact_hops_2_3__cc_len3_6_binary_logcount/bf54ae7e5938d1708093e7c098f5aa145e5f7e672879664259b0914e4771306c
+      root_content_digest: fea4abeb95de79d657280cf81a0277f262a5aae8f869a7404cd33098f732a5a8
+      artifact_count: 41127
+      hop_levels_present: [2, 3]
+      cc_bins: [3, 4, 5, 6]
+      cc_channels: [binary, log1p_count]
+      paper_reproduction: false
+    - variant: reconstruction_gine_cc_lenbin_R11
+      route_id: reconstruction_gine_cc_r11_v3
+      scientific_label: explicit_nonexact_reconstruction
+      path_radius_K: 3
+      cycle_radius_R: 11
+      cache_schema_version: 3
+      preprocessing_id: path_none__cc_len4_11_binary
+      config_hash: e4157974ffdfe202dce1445509d0e2a9bf09607b70e055a2de5a088b22bb7e17
+      cache_root: /data3/qhu/CSGNN/cache/molhiv/prepared_v3/path_none__cc_len4_11_binary/e4157974ffdfe202dce1445509d0e2a9bf09607b70e055a2de5a088b22bb7e17
+      root_content_digest: 70a7fbccd263eb8c825e53f491ebc432740c7868fd7fee0d43f11b812ea97929
+      artifact_count: 41127
+      path_enabled: false
+      hop_levels_present: []
+      cc_bins: [4, 5, 6, 7, 8, 9, 10, 11]
+      cc_channels: [binary]
+      reconstruction: true
+      not_exact_reproduction: true
+      paper_reproduction: false
+  locked_training_settings:
+    hidden_dim: 64
+    num_gine_layers: 3
+    dropout: 0.0
+    batch_size: 32
+    optimizer: Adam
+    learning_rate: 0.001
+    weight_decay: 0.0
+    scheduler: null
+    gradient_clipping: null
+    loss: BCEWithLogitsLoss
+    class_weighting: null
+    dataloader_worker_count: 0
+    deterministic_settings: set_seed
+    precision: float32
+    amp_policy: disabled
+    pooling_readout: global_mean_pool
+    atom_encoder: true
+    bond_encoder: true
+
+required_preflight:
+  approval_validator: codes/scripts/validate_molhiv_seed0_integration_approval.py
+  clean_tracked_worktree: true
+  current_committed_source_identity_required: true
+  corrected_full_cache_complete: true
+  reconstruction_full_cache_complete: true
+  corrected_cache_root_digest: fea4abeb95de79d657280cf81a0277f262a5aae8f869a7404cd33098f732a5a8
+  reconstruction_cache_root_digest: 70a7fbccd263eb8c825e53f491ebc432740c7868fd7fee0d43f11b812ea97929
+  require_complete_cache: true
+  cuda_required_for_execution: true
+  cpu_fallback_allowed: false
+  gpu_index: 0
+  gpu_memory_safe_threshold_mib: 5000
+  gpu_utilization_safe_threshold_pct: 10
+  foreign_gpu_process_allowed: false
+
+prohibited_operations:
+  - seeds other than 0
+  - more than one epoch
+  - hyperparameter tuning
+  - K/R changes
+  - batch/hidden/dropout changes
+  - cache building or repair
+  - CPU fallback
+  - pilot/final runs
+  - using test metrics for decisions
+  - exact paper reproduction claims
+  - historical double-hop variants
+  - summary inclusion as final evidence
+  - parameter_matched_base
+  - historical full_cem_bfs_cc
+  - legacy variants
+  - CP variants
+  - paperlike variants
