@@ -278,6 +278,58 @@ The unified Phase D runner reuses:
 - original `edge_attr`;
 - project-local CEM variant registry metadata.
 
+## Phase D.6 Corrected Channel Semantics
+
+The historical K=3,R=6 unified Full CEM configuration is preserved under its
+original raw-result labels. For audit and documentation only, it is also named
+`legacy_current_full_cem_k3r6_double1hop`. Its semantics double-count the
+original one-hop support: the base GINE convolution consumes the original
+bond-aware `edge_index`/`edge_attr`, and the BFS PathMask hop-1 support equals
+the same directed molecular edge support and is aggregated again without bond
+attributes. Existing negative/neutral results apply only to that implementation
+and must not be generalized to the paper setup.
+
+Corrected unified variants use `full_cem_no_dup1hop`,
+`corrected_full_cem`, or the script-facing `corrected_full_cem_K3_R6` label.
+Their semantics are:
+
+- hop 1 comes only from the original GINE edge channel;
+- PathMask extra hops start at 2;
+- original `edge_index` and `edge_attr` are preserved;
+- no invented bond types are assigned to extra-hop channels;
+- extra-hop messages use mean aggregation by default;
+- extra-hop channels use LayerNorm and gates initialized to 0.1;
+- CC updates use `lambda_cc * LayerNorm(MLP_CC(z_v))` with
+  `lambda_cc` initialized to 0.1;
+- result rows record `hop1_source`,
+  `pathmask_extra_hops_start`, `double_count_1hop`, `path_aggregation`,
+  `path_message_norm`, `path_gate_init`, `cc_gate_init`, and `channel_norm`.
+
+The current R=6 CC feature is explicitly labeled
+`ccfeat_binary_count_R6`: binary cycle-length participation plus
+`log1p(count)` for lengths `3..R`. The paper-faithful reconstruction feature is
+`ccfeat_binary_R11_paperlike`: binary participation bins for lengths
+`4,5,6,7,8,9,10,11`, dimension 8, with no count channel. Its cache identity is
+separate from R=6 binary/count caches and records feature bins, feature channel
+names, K/R, and structural normalization version in canonical cache JSON.
+
+Paper-faithful reconstruction variants are not exact reproductions. They are
+marked with
+`reproduction_fidelity=paper_faithful_reconstruction`,
+`not_exact_reproduction=True`, and `missing_legacy_fields_json`.
+
+- `paperlike_simple_gnn`: closest recoverable plain GIN/GINE baseline.
+- `paperlike_csgnn_without_cs`: recovered generic CSGNN neural skeleton with
+  CP/CC structural signals disabled, preserving the residual/update/readout
+  pattern where recoverable.
+- `paperlike_gin_cc_R11`: GIN/GINE-compatible backbone with binary cycle bins
+  for lengths 4..11 and no PathMask.
+
+Future MolHIV reports must distinguish `current unified` results, `corrected
+unified` results, and `paper-faithful reconstruction` results. The old 82.22
+MolHIV result remains unrecovered from repository provenance and should not be
+claimed as exactly reproduced by these labels.
+
 ## Phase D Files
 
 Files added or modified:

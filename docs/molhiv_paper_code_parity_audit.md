@@ -1,0 +1,208 @@
+# MolHIV Paper-Code-Experiment Parity Audit
+
+Generated: 2026-07-11T23:38:25  
+Branch: `exp-molhiv`  
+Commit: `1e569819448d047013e296fab2c00baa8b3a8067`
+
+## Scope
+
+This is a forensic parity audit. It does not run training, rebuild caches, tune hyperparameters, or modify training code. The current convergence result applies to the new unified configuration only: GINE, BFS-hop PathMask, binary/count CC feature, K=3, R=6, batch size 32, hidden dimension 64, and dropout 0.
+
+## Repository And Evidence Inventory
+
+The worktree was clean before audit outputs were written. Git history and current files were searched for `82.22`, `0.8222`, `78.52`, `0.7852`, `75.58`, `0.7558`, MolHIV strings, k=11/radius-11 terms, path/cycle ordering terms, and Section 4.4 feature names.
+
+Findings:
+
+- `82.22` appears only as an audit note in `docs/molhiv_protocol_audit.md`, introduced after the repository already lacked a recoverable MolHIV legacy backend.
+- `0.8222`, `78.52`, `75.58`, and `0.7558` were not found as MolHIV raw artifacts in current files or Git pickaxe history.
+- A `0.785200845624` hit exists in a synthetic GRAPH8C parity CSV and is unrelated to MolHIV.
+- `codes/experiments/run_ogb_molhiv.py`, `run_original_ablation.py`, and `run_k_sensitivity.py` are dispatcher/parser stubs that call `not_implemented`.
+- The only current legacy MolHIV artifact is `results/molhiv/legacy/molhiv_legacy_smoke.csv`, a one-epoch partial-fidelity smoke run using the current GINE-style runner. It is not evidence for 82.22.
+
+Conclusion: the reported 82.22 is currently `number_only_untraceable` inside this repository: no raw run CSV, seed, checkpoint, config, split trace, best epoch, or test evaluation trace was recovered.
+
+## Recovered Architecture
+
+### Simple GNN
+
+The exact MolHIV Simple GNN implementation used for the paper row was not recovered. The current unified Base is:
+
+1. OGB `AtomEncoder(hidden_dim)`.
+2. OGB `BondEncoder(hidden_dim)`.
+3. Three `GINEConv` layers, each with `Linear(hidden,hidden) -> ReLU -> Linear(hidden,hidden)` MLP.
+4. ReLU and dropout after each GINE layer.
+5. `global_mean_pool`.
+6. Linear graph classifier.
+
+Current v2 Base has 36,993 parameters and descriptive test mean 0.755139, close to the paper's listed 75.58, but this is not a provenance link.
+
+### CSGNN Without CS
+
+The exact MolHIV row is not recovered. The closest generic legacy `CSGNN` class in `codes/synthetic/networks/model.py` is not equivalent to current Base even with CP/CC disabled. It has:
+
+1. Feature encoder: `Linear(input,hidden) -> ReLU -> Linear(hidden,hidden) -> ReLU`.
+2. Depth `max(1, cutoff - 1)` unless explicitly overridden.
+3. `CSGNNConv` blocks with self term, original-edge term, optional CP term, optional CC term, and an update MLP over concatenated terms.
+4. Residual addition when shapes match.
+5. `global_add_pool`.
+6. `Linear(hidden,hidden) -> ReLU -> dropout -> Linear(hidden,n_classes)` when prediction is enabled.
+
+This explains why a paper row called "CSGNN without CS" could differ materially from "Simple GNN": disabling chordless structure does not necessarily reduce the model to the simple/current GINE Base. It may still contain the CSGNNConv update architecture, residuals, different pooling, depth tied to k, and a different classifier.
+
+### CSGNN Final
+
+The exact MolHIV final architecture is not recovered. The generic final CSGNN path can include CP path supports and CC membership supports inside `CSGNNConv`; ZINC additionally uses a GENConv model with BatchNorm, global add pooling, optional LSTM after pooling, and an 8-dimensional cycle-count node feature.
+
+## Recovered Structural Feature
+
+The implementation corresponding exactly to paper Section 4.4 for MolHIV was not found.
+
+Recovered related feature paths:
+
+- `codes/ZINC/preprocess.py`: `node_cycle_counts` has 8 columns for chordless cycle lengths 4 through 11. Values are first-hit 0/1 indicators per node/length, not raw counts; the code increments only if the entry is zero.
+- `codes/csgnn/chordless_features.py`: generic `chordless_node_features` can concatenate log1p CP-hop endpoint counts and a single log1p CC co-membership count.
+- Current MolHIV `ccfeat_binary_count`: columns are binary participation by length 3..R followed by `log1p(count)` by length 3..R. For R=6 this is 8 dimensions; for R=11 it would be 18 dimensions.
+
+No runnable legacy MolHIV Section 4.4 feature was recovered, so semantic equivalence with current `ccfeat_binary_count` cannot be established.
+
+## Path Channel Status
+
+The paper text described MolHIV as adding the Section 4.4 feature to a GIN model. The recovered repository does not prove that the reported 82.22 used a path channel. `run_k_sensitivity.py` defaults to `use_cp=True` and `use_cc=True`, but it is a stub and cannot be linked to the result.
+
+Current `full_cem_bfs_cc` definitely uses a path channel: a BFS-hop PathMask adapter after the GINE layers plus the CCFeat adapter. If the old MolHIV row used CC features only, current Full CEM is a different model, not a reproduction.
+
+## Old Training Recipe
+
+Recovered exactly:
+
+- Current stubs parse `ogbg-molhiv` and intended ROC-AUC/OGB-style use, but do not train.
+- ZINC legacy code uses Adam at lr 0.001 and batch size 64; this is not MolHIV evidence.
+
+Unknown or contradictory for the 82.22 row: dataset release, exact split, evaluator trace, seed count, epochs, best epoch, early stopping, patience, batch size implementation, hidden dimension, dropout, optimizer details, weight decay, scheduler, positive-class weighting, checkpoint selection, and whether k was validation- or test-selected.
+
+## Current Full CEM Double Counting
+
+`double_count_1hop=True` for the current Full CEM semantics.
+
+Forward sequence:
+
+1. Base GINE layers aggregate original molecular `edge_index` with encoded bond attributes.
+2. After all GINE layers, PathMask computes BFS hop supports.
+3. Hop 1 support is BFS distance-1, which equals the original directed molecular edge support in the 32-graph diagnostic sample (`hop1_all_equal_sample=True`, 1,082 directed edges).
+4. Hop 1 messages are aggregated by summation, transformed by a shared linear layer, shifted by a hop embedding, multiplied by a scalar sigmoid gate initialized to 0.5, and added residually to the GINE hidden state.
+5. Therefore original 1-hop neighbors contribute once through GINE and again through PathMask hop 1. Bond attributes are used only in the GINE path; the PathMask duplicate is unbonded.
+6. No normalization compensating for this duplication was found.
+
+## Channel Scale Diagnostic
+
+The diagnostic used an untrained current Full CEM model on the first 32 official train graphs, loaded from existing V2 artifacts. No optimizer or training step was run.
+
+Selected row-norm results:
+
+- GINE layer 3 hidden mean: 2.1799.
+- Hop-1 raw aggregate mean: 2.6952; gated hop-1 update mean: 4.1059.
+- Hop-2 raw aggregate mean: 3.4676; gated hop-2 update mean: 4.1511.
+- Hop-3 raw aggregate mean: 3.2731; gated hop-3 update mean: 4.2269.
+- Fused after path residual mean: 8.3967.
+- CC input row norm mean: 0.5273; CC gated update mean: 1.1612.
+
+Interpretation boundary: these are initialization-scale diagnostics, not trained-performance claims. They do show that the unnormalized hop adapter can dominate the final hidden scale before learning.
+
+## Current CC Feature Distribution
+
+Full-dataset R=6 V2 artifacts cover 41,127 graphs and 1,049,163 nodes.
+
+Binary nonzero node fractions:
+
+- length 3: 0.002806
+- length 4: 0.003840
+- length 5: 0.129424
+- length 6: 0.484167
+
+The count half uses `log1p(raw count)`, with no degree normalization, dataset standardization, or batch normalization at feature construction.
+
+Bounded 32-graph R=11 preprocessing-only sample: R=11 would increase current feature dimension from 8 to 18; among extra bins 7..11, only length 7 was nonzero in that sample (nonzero node fraction 0.022684). This is only a sample and does not replace a full R=11 cache/statistic.
+
+## Paper-Level Interpretation
+
+A. Current K3/R6 Full CEM NO-GO does not invalidate the chordless structural idea. It only rejects expansion of this fixed current configuration on MolHIV.
+
+B. It does not invalidate the synthetic expressiveness result. That result uses a different task family and structural objective.
+
+C. It does not invalidate CCFeat as a molecular feature. The paper-like k=11/Section 4.4 feature and current R=6 binary/count feature are not proven equivalent.
+
+D. It does not invalidate the reported 82.22. The 82.22 result is not currently reproducible from repository artifacts, but the current run is a materially different configuration.
+
+E. Before the MolHIV positive claim is usable, the exact old architecture, feature, split/evaluator, hyperparameter selection, seed protocol, checkpoint/test protocol, and raw result provenance must be recovered or rerun under a faithful reproduction matrix.
+
+## Minimal Targeted Reproduction Matrix
+
+Do not execute these until a seed-0 integration parity stage is accepted.
+
+1. `legacy_simple_gnn_exact`: recovered paper Simple GNN, seed 0, official split if compatible, validation-only checkpoint, test once.
+2. `legacy_csgnn_without_cs_exact`: same training recipe but exact no-CS architecture, seed 0.
+3. `legacy_csgnn_cc_k11_exact`: exact Section 4.4 CC feature at k=11, no unapproved path substitution, seed 0.
+4. `current_gine_base`: current Base, seed 0, as an anchor.
+5. `current_gine_ccfeat_R11_no_pathmask`: current GINE plus current R=11 CCFeat only, seed 0.
+6. `current_full_cem_K3_R6`: current fixed Full CEM, seed 0, already available but can be used as a matrix reference.
+
+Only after seed-0 parity succeeds: run seeds 0,1,2. Do not use test results to choose among settings.
+
+Proposed commands are conceptual because exact legacy runners do not exist yet:
+
+```bash
+# Existing current anchor, not to run in this audit:
+bash scripts/run_phase_d_molhiv_gpu.sh convergence-core-v2-seeds012
+
+# New reproduction commands would require adding a faithful legacy runner first:
+python codes/experiments/run_molhiv_legacy_exact.py --variant legacy_simple_gnn_exact --seed 0 --dataset ogbg-molhiv --split official --selection_metric valid_rocauc --test_once
+python codes/experiments/run_molhiv_legacy_exact.py --variant legacy_csgnn_without_cs_exact --seed 0 --dataset ogbg-molhiv --split official --selection_metric valid_rocauc --test_once
+python codes/experiments/run_molhiv_legacy_exact.py --variant legacy_csgnn_cc_k11_exact --seed 0 --dataset ogbg-molhiv --split official --k 11 --selection_metric valid_rocauc --test_once
+```
+
+## Audit Outputs
+
+- `results/molhiv/audit/molhiv_paper_code_parity_matrix.csv`
+- `results/molhiv/audit/molhiv_legacy_result_provenance.csv`
+- `results/molhiv/audit/molhiv_feature_parity.csv`
+- `results/molhiv/audit/molhiv_current_channel_scale.csv`
+
+## Unresolved Unknowns
+
+- Exact paper MolHIV code path and commit.
+- Whether 82.22 was single seed, mean, best seed, best test across k, validation-selected test, or test-selected result.
+- Exact Section 4.4 feature implementation for MolHIV.
+- Whether the paper MolHIV model used a path channel.
+- Exact batch size implementation and feasibility of batch size 1 with the paper training loop.
+- Exact hyperparameter selection source for hidden dimension, dropout, and k.
+
+## Phase D.6 Implementation Correction
+
+After this audit, the current K=3,R=6 Full CEM implementation was frozen as
+`legacy_current_full_cem_k3r6_double1hop` for audit terminology. Its raw rows
+remain unchanged. The implementation double-counts one-hop neighbors because
+GINE consumes original molecular edges and PathMask hop 1 aggregates the same
+directed support again.
+
+The corrected unified Full CEM family is represented by
+`full_cem_no_dup1hop`, `corrected_full_cem`, and
+`corrected_full_cem_K3_R6`. In these variants, the original GINE edge channel is
+the only hop-1 channel. PathMask starts at hop 2, uses mean aggregation by
+default, applies LayerNorm, and initializes path gates to 0.1. CC updates are
+also LayerNorm-normalized and initialized with a 0.1 scalar gate.
+
+The paper-faithful reconstruction labels are deliberately non-exact:
+
+- `paperlike_simple_gnn`: closest recoverable plain GIN/GINE baseline.
+- `paperlike_csgnn_without_cs`: generic recovered CSGNN skeleton with CP/CC
+  structural signals disabled.
+- `paperlike_gin_cc_R11`: GIN/GINE-compatible backbone with binary cycle
+  participation bins for lengths 4 through 11 and no PathMask.
+
+Rows from paperlike variants must carry
+`reproduction_fidelity=paper_faithful_reconstruction`,
+`not_exact_reproduction=True`, and a list of missing legacy fields. The old
+82.22 result remains unrecovered; future paperlike runs can test a faithful
+hypothesis, but they are not exact reproductions unless the missing provenance
+is recovered.

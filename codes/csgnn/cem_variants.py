@@ -18,12 +18,21 @@ class CEMVariantSpec:
     use_cp: bool = False
     use_lstm: bool = False
     use_residual: bool = True
+    corrected_pathmask: bool = False
+    paperlike_reconstruction: bool = False
     implemented: bool = True
     note: str = ""
 
 
 VARIANT_REGISTRY: dict[str, CEMVariantSpec] = {
     "base": CEMVariantSpec("base", False, False, ccfeat_variant="none"),
+    "current_gine_base": CEMVariantSpec(
+        "current_gine_base",
+        False,
+        False,
+        ccfeat_variant="none",
+        note="Script-facing alias for the current unified GINE Base anchor.",
+    ),
     "parameter_matched_base": CEMVariantSpec("parameter_matched_base", False, False, ccfeat_variant="none"),
     "legacy_csgnn_original": CEMVariantSpec(
         "legacy_csgnn_original",
@@ -48,7 +57,86 @@ VARIANT_REGISTRY: dict[str, CEMVariantSpec] = {
     "ccfeat_binary": CEMVariantSpec("ccfeat_binary", False, True, ccfeat_variant="binary"),
     "ccfeat_count": CEMVariantSpec("ccfeat_count", False, True, ccfeat_variant="count"),
     "ccfeat_binary_count": CEMVariantSpec("ccfeat_binary_count", False, True, ccfeat_variant="binary_count"),
+    "ccfeat_binary_count_R6": CEMVariantSpec(
+        "ccfeat_binary_count_R6",
+        False,
+        True,
+        ccfeat_variant="binary_count_R6",
+        note="Canonical label for current binary + log1p count CC features over lengths 3..R.",
+    ),
+    "ccfeat_binary_R11_paperlike": CEMVariantSpec(
+        "ccfeat_binary_R11_paperlike",
+        False,
+        True,
+        ccfeat_variant="binary_R11_paperlike",
+        paperlike_reconstruction=True,
+        note="Paper-faithful reconstruction: binary chordless-cycle participation bins for lengths 4..11.",
+    ),
     "full_cem_bfs_cc": CEMVariantSpec("full_cem_bfs_cc", True, True, ccfeat_variant="binary_count"),
+    "legacy_current_full_cem_k3r6_double1hop": CEMVariantSpec(
+        "legacy_current_full_cem_k3r6_double1hop",
+        True,
+        True,
+        ccfeat_variant="binary_count",
+        note="Audit label for the historical K3/R6 Full CEM that aggregates hop 1 twice.",
+    ),
+    "full_cem_no_dup1hop": CEMVariantSpec(
+        "full_cem_no_dup1hop",
+        True,
+        True,
+        ccfeat_variant="binary_count",
+        corrected_pathmask=True,
+        note="Corrected Full CEM: original GINE is the unique hop-1 channel; PathMask starts at hop 2.",
+    ),
+    "corrected_full_cem": CEMVariantSpec(
+        "corrected_full_cem",
+        True,
+        True,
+        ccfeat_variant="binary_count",
+        corrected_pathmask=True,
+        note="Canonical corrected unified Full CEM with normalized extra-hop and CC channels.",
+    ),
+    "corrected_full_cem_K3_R6": CEMVariantSpec(
+        "corrected_full_cem_K3_R6",
+        True,
+        True,
+        ccfeat_variant="binary_count_R6",
+        corrected_pathmask=True,
+        note="Script-facing corrected Full CEM label for K=3,R=6.",
+    ),
+    "corrected_full_cem_K3_R11": CEMVariantSpec(
+        "corrected_full_cem_K3_R11",
+        True,
+        True,
+        ccfeat_variant="binary_R11_paperlike",
+        corrected_pathmask=True,
+        paperlike_reconstruction=True,
+        note="Optional later corrected Full CEM using paper-like R11 binary CC bins.",
+    ),
+    "paperlike_simple_gnn": CEMVariantSpec(
+        "paperlike_simple_gnn",
+        False,
+        False,
+        ccfeat_variant="none",
+        paperlike_reconstruction=True,
+        note="Closest recoverable plain GIN/GINE baseline; not an exact paper reproduction.",
+    ),
+    "paperlike_csgnn_without_cs": CEMVariantSpec(
+        "paperlike_csgnn_without_cs",
+        False,
+        False,
+        ccfeat_variant="none",
+        paperlike_reconstruction=True,
+        note="Generic recovered CSGNN neural skeleton with CP/CC structural signals disabled; not exact.",
+    ),
+    "paperlike_gin_cc_R11": CEMVariantSpec(
+        "paperlike_gin_cc_R11",
+        False,
+        True,
+        ccfeat_variant="binary_R11_paperlike",
+        paperlike_reconstruction=True,
+        note="GIN/GINE-compatible backbone with binary cycle bins for lengths 4..11 and no PathMask.",
+    ),
     "full_cem_cp_min_cc": CEMVariantSpec(
         "full_cem_cp_min_cc", True, True, pathmask_backend="cp_min_distance", ccfeat_variant="binary_count", use_cp=True
     ),
@@ -95,6 +183,8 @@ def variant_metadata(name: str) -> dict[str, object]:
         "use_cp": spec.use_cp,
         "use_lstm": spec.use_lstm,
         "use_residual": spec.use_residual,
+        "corrected_pathmask": spec.corrected_pathmask,
+        "paperlike_reconstruction": spec.paperlike_reconstruction,
         "pathmask_backend": spec.pathmask_backend,
         "path_enum_backend": PATH_ENUM_BACKEND_CP,
         "cycle_enum_backend": CYCLE_ENUM_BACKEND,

@@ -19,7 +19,7 @@ print(torch.cuda.get_device_name(0))
 PY
 fi
 
-mkdir -p results/molhiv/smoke results/molhiv/integration results/molhiv/pilot_runs results/molhiv/legacy results/molhiv/cache_precompute results/molhiv/cache_precompute_v2 results/molhiv/convergence_core results/molhiv/convergence_core_v2 results/molhiv/convergence_components results/molhiv/learning_curves logs/molhiv logs/molhiv/cache_precompute logs/molhiv/cache_precompute_v2 logs/molhiv/convergence_core logs/molhiv/convergence_core_v2 logs/molhiv/convergence_components cache/molhiv datasets/ogb
+mkdir -p results/molhiv/smoke results/molhiv/integration results/molhiv/pilot_runs results/molhiv/legacy results/molhiv/cache_precompute results/molhiv/cache_precompute_v2 results/molhiv/convergence_core results/molhiv/convergence_core_v2 results/molhiv/convergence_components results/molhiv/parity_integration_seed0 results/molhiv/parity_pilot_seeds012 results/molhiv/learning_curves logs/molhiv logs/molhiv/cache_precompute logs/molhiv/cache_precompute_v2 logs/molhiv/convergence_core logs/molhiv/convergence_core_v2 logs/molhiv/convergence_components logs/molhiv/parity_integration_seed0 logs/molhiv/parity_pilot_seeds012 cache/molhiv datasets/ogb
 
 python codes/scripts/check_molecular_environment.py \
   --strict \
@@ -102,6 +102,24 @@ case "${MODE}" in
       python codes/experiments/run_molhiv.py --track unified_cem --variant "${variant}" --backbone GINE --seeds 0 1 2 --epochs 30 --early_stopping_patience 10 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --cache_schema_version 2 --convergence_pilot --resume --skip_completed --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/convergence_components --log_dir /data3/qhu/CSGNN/logs/molhiv/convergence_components --cache_root /data3/qhu/CSGNN/cache/molhiv --progress_every 1000
     done
     ;;
+  molhiv-parity-integration-seed0)
+    for variant in current_gine_base paperlike_csgnn_without_cs paperlike_gin_cc_R11 corrected_full_cem_K3_R6; do
+      cycle_radius=6
+      if [[ "${variant}" == "paperlike_gin_cc_R11" ]]; then
+        cycle_radius=11
+      fi
+      python codes/experiments/run_molhiv.py --track unified_cem --variant "${variant}" --backbone GINE --seeds 0 --epochs 1 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius "${cycle_radius}" --path_gate_init 0.1 --cc_gate_init 0.1 --path_aggregation mean --channel_norm layernorm --cache_schema_version 2 --integration_smoke --resume --skip_completed --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/parity_integration_seed0 --log_dir /data3/qhu/CSGNN/logs/molhiv/parity_integration_seed0 --cache_root /data3/qhu/CSGNN/cache/molhiv --progress_every 1000
+    done
+    ;;
+  molhiv-parity-pilot-seeds012)
+    for variant in current_gine_base paperlike_csgnn_without_cs paperlike_gin_cc_R11 corrected_full_cem_K3_R6; do
+      cycle_radius=6
+      if [[ "${variant}" == "paperlike_gin_cc_R11" ]]; then
+        cycle_radius=11
+      fi
+      python codes/experiments/run_molhiv.py --track unified_cem --variant "${variant}" --backbone GINE --seeds 0 1 2 --epochs 50 --early_stopping_patience 10 --checkpoint_every 1 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius "${cycle_radius}" --path_gate_init 0.1 --cc_gate_init 0.1 --path_aggregation mean --channel_norm layernorm --cache_schema_version 2 --convergence_pilot --convergence_protocol molhiv_parity_pilot --resume --skip_completed --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/parity_pilot_seeds012 --log_dir /data3/qhu/CSGNN/logs/molhiv/parity_pilot_seeds012 --cache_root /data3/qhu/CSGNN/cache/molhiv --progress_every 1000
+    done
+    ;;
   pilot-seeds012)
     for variant in base parameter_matched_base ccfeat_binary_count pathmask_bfs full_cem_bfs_cc; do
       python codes/experiments/run_molhiv.py --track unified_cem --variant "${variant}" --backbone GINE --seeds 0 1 2 --epochs 5 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/pilot_runs --log_dir /data3/qhu/CSGNN/logs/molhiv/pilot_runs --cache_dir /data3/qhu/CSGNN/cache/molhiv
@@ -111,7 +129,7 @@ case "${MODE}" in
     python codes/experiments/run_molhiv.py --track legacy_reproduction --variant legacy_csgnn_original --backbone GINE --seeds 0 --epochs 1 --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --path_radius 3 --cycle_radius 6 --device cuda --data_root /data3/qhu/CSGNN/datasets/ogb --save_dir /data3/qhu/CSGNN/results/molhiv/legacy --log_dir /data3/qhu/CSGNN/logs/molhiv/legacy --cache_dir /data3/qhu/CSGNN/cache/molhiv
     ;;
   *)
-    echo "usage: $0 {smoke-base|smoke-full-cem|integration-base|integration-full-cem|precompute-pilot-caches|rebuild-pilot-caches-v2|convergence-core-seeds012|convergence-core-v2-seeds012|convergence-components-seeds012|pilot-seeds012|legacy-smoke}" >&2
+    echo "usage: $0 {smoke-base|smoke-full-cem|integration-base|integration-full-cem|precompute-pilot-caches|rebuild-pilot-caches-v2|convergence-core-seeds012|convergence-core-v2-seeds012|convergence-components-seeds012|molhiv-parity-integration-seed0|molhiv-parity-pilot-seeds012|pilot-seeds012|legacy-smoke}" >&2
     exit 2
     ;;
 esac

@@ -35,6 +35,7 @@ from experiments.run_molhiv import (
     read_csv,
 )
 from csgnn.cem_variants import variant_metadata
+from csgnn.cem_adapters import aggregate_mean
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -650,6 +651,10 @@ def _run_training_with_validation_sequence(
             hidden_dim=64,
             num_layers=3,
             dropout=0.0,
+            path_gate_init=0.1,
+            cc_gate_init=0.1,
+            path_aggregation="mean",
+            channel_norm="layernorm",
             lr=0.001,
             weight_decay=0.0,
             path_radius=3,
@@ -1279,3 +1284,185 @@ def test_direct_test_runner_exit_code_is_nonzero_on_failure():
         capture_output=True,
     )
     assert result.returncode != 0
+
+
+def test_corrected_full_cem_starts_extra_hops_at_two_and_preserves_edges():
+    data = _mol_graph()
+    prepared, meta = prepare_graph(data, graph_id=0, variant="corrected_full_cem_K3_R6", path_radius=3, cycle_radius=6)
+    hop1 = getattr(prepared, "hop_edge_index_1")
+    assert {tuple(edge) for edge in hop1.t().tolist()} == {tuple(edge) for edge in data.edge_index.t().tolist()}
+    assert torch.equal(prepared.edge_index, data.edge_index)
+    assert torch.equal(prepared.edge_attr, data.edge_attr)
+    assert meta["edge_index_preserved"] is True
+    assert meta["edge_attr_preserved"] is True
+    model = MolHIVGINE(
+        variant="corrected_full_cem_K3_R6",
+        hidden_dim=64,
+        num_layers=3,
+        dropout=0.0,
+        path_radius=3,
+        cc_dim=prepared.ccfeat.size(1),
+    )
+    assert model.path_adapter.start_hop == 2
+    assert model.path_adapter.gates.numel() == 2
+
+
+def test_corrected_full_cem_uses_original_bond_encoder_once_and_no_hop1_message():
+    from torch_geometric.loader import DataLoader
+
+    data = _mol_graph()
+    prepared, _ = prepare_graph(data, graph_id=0, variant="corrected_full_cem_K3_R6", path_radius=3, cycle_radius=6)
+    batch = next(iter(DataLoader([prepared], batch_size=1)))
+    model = MolHIVGINE(
+        variant="corrected_full_cem_K3_R6",
+        hidden_dim=64,
+        num_layers=3,
+        dropout=0.0,
+        path_radius=3,
+        cc_dim=prepared.ccfeat.size(1),
+    )
+    calls = {"bond": 0}
+    original_forward = model.bond_encoder.forward
+
+    def counted(edge_attr):
+        calls["bond"] += 1
+        return original_forward(edge_attr)
+
+    model.bond_encoder.forward = counted
+    out = model(batch)
+    assert out.shape == (1, 1)
+    assert calls["bond"] == 1
+    assert model.path_adapter.start_hop == 2
+    assert sorted(model._hop_edges(batch)) == [1, 2, 3]
+
+
+def test_mean_aggregation_semantics_for_extra_hops():
+    x = torch.tensor([[1.0, 0.0], [3.0, 0.0], [10.0, 0.0]])
+    edge_index = torch.tensor([[0, 1, 2], [2, 2, 1]], dtype=torch.long)
+    out = aggregate_mean(x, edge_index, 3)
+    assert torch.allclose(out[2], torch.tensor([2.0, 0.0]))
+    assert torch.allclose(out[1], torch.tensor([10.0, 0.0]))
+    assert torch.allclose(out[0], torch.tensor([0.0, 0.0]))
+
+
+def test_corrected_path_and_cc_layernorm_gate_initialization():
+    model = MolHIVGINE(
+        variant="corrected_full_cem_K3_R6",
+        hidden_dim=64,
+        num_layers=3,
+        dropout=0.0,
+        path_radius=3,
+        cc_dim=8,
+        path_gate_init=0.1,
+        cc_gate_init=0.1,
+    )
+    assert model.path_adapter.aggregation == "mean"
+    assert model.path_adapter.norms is not None
+    assert torch.allclose(torch.sigmoid(model.path_adapter.gates), torch.full((2,), 0.1), atol=1e-6)
+    assert model.cc_adapter.norm is not None
+    assert torch.allclose(torch.sigmoid(model.cc_adapter.gate), torch.tensor(0.1), atol=1e-6)
+
+
+def test_r11_paperlike_binary_feature_dimension_and_bins():
+    data = Data(
+        x=torch.tensor([[6, 0, 0, 0, 0, 0, 0, 0, 0]] * 4, dtype=torch.long),
+        edge_index=torch.tensor([[0, 1, 1, 2, 2, 3, 3, 0], [1, 0, 2, 1, 3, 2, 0, 3]], dtype=torch.long),
+        edge_attr=torch.zeros((8, 3), dtype=torch.long),
+        y=torch.tensor([[1.0]]),
+        num_nodes=4,
+    )
+    prepared, meta = prepare_graph(data, graph_id=0, variant="paperlike_gin_cc_R11", path_radius=3, cycle_radius=11)
+    assert prepared.ccfeat.shape == (4, 8)
+    assert torch.all(prepared.ccfeat[:, 0] == 1.0)
+    assert torch.all(prepared.ccfeat[:, 1:] == 0.0)
+    assert molhiv.cc_feature_bins_for_variant("paperlike_gin_cc_R11", 11) == [4, 5, 6, 7, 8, 9, 10, 11]
+    assert meta["num_chordless_cycles"] == 1
+
+
+def test_r6_and_r11_cache_hashes_differ_for_feature_identity():
+    r6 = _v2_config("ccfeat_binary_count_R6", k=3, r=6)
+    r11 = _v2_config("ccfeat_binary_R11_paperlike", k=3, r=11)
+    assert r6["cc_feature_channels"] != r11["cc_feature_channels"]
+    assert molhiv.structural_config_hash(r6) != molhiv.structural_config_hash(r11)
+
+
+def test_paperlike_variants_are_marked_non_exact_with_missing_fields():
+    args = SimpleNamespace(
+        variant="paperlike_gin_cc_R11",
+        path_aggregation="mean",
+        channel_norm="layernorm",
+        path_gate_init=0.1,
+        cc_gate_init=0.1,
+    )
+    meta = molhiv.variant_semantics_metadata(args)
+    assert meta["reproduction_fidelity"] == "paper_faithful_reconstruction"
+    assert meta["not_exact_reproduction"] is True
+    assert "exact_molhiv_code_commit" in meta["missing_legacy_fields_json"]
+
+
+def test_corrected_channel_diagnostic_is_finite_and_path_scale_sane():
+    from torch_geometric.loader import DataLoader
+
+    prepared, _ = prepare_graph(_mol_graph(), graph_id=0, variant="corrected_full_cem_K3_R6", path_radius=3, cycle_radius=6)
+    batch = next(iter(DataLoader([prepared], batch_size=1)))
+    torch.manual_seed(0)
+    model = MolHIVGINE(
+        variant="corrected_full_cem_K3_R6",
+        hidden_dim=64,
+        num_layers=3,
+        dropout=0.0,
+        path_radius=3,
+        cc_dim=prepared.ccfeat.size(1),
+    )
+    model.eval()
+    with torch.no_grad():
+        h = model.atom_encoder(batch.x)
+        edge_attr = model.bond_encoder(batch.edge_attr)
+        for conv in model.convs:
+            h = torch.relu(conv(h, batch.edge_index, edge_attr))
+        base_norm = torch.linalg.vector_norm(h, dim=-1).mean()
+        h_path = model.path_adapter(h, model._hop_edges(batch))
+        path_update_norm = torch.linalg.vector_norm(h_path - h, dim=-1).mean()
+        h_cc = model.cc_adapter(h_path, batch.ccfeat)
+        cc_update_norm = torch.linalg.vector_norm(h_cc - h_path, dim=-1).mean()
+    for value in (base_norm, path_update_norm, cc_update_norm):
+        assert torch.isfinite(value)
+    assert path_update_norm <= 2.0 * base_norm
+    assert cc_update_norm > 0
+
+
+def test_corrected_variant_semantics_metadata_marks_no_double_count():
+    args = SimpleNamespace(
+        variant="corrected_full_cem_K3_R6",
+        path_aggregation="mean",
+        channel_norm="layernorm",
+        path_gate_init=0.1,
+        cc_gate_init=0.1,
+    )
+    meta = molhiv.variant_semantics_metadata(args)
+    assert meta["hop1_source"] == "original_gine_edge_channel"
+    assert meta["pathmask_extra_hops_start"] == 2
+    assert meta["double_count_1hop"] is False
+
+
+def test_gpu_script_supports_parity_modes_exact_matrix_and_roots():
+    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
+    assert "molhiv-parity-integration-seed0)" in text
+    assert "molhiv-parity-pilot-seeds012)" in text
+    integration = text.split("molhiv-parity-integration-seed0)", 1)[1].split("molhiv-parity-pilot-seeds012)", 1)[0]
+    pilot = text.split("molhiv-parity-pilot-seeds012)", 1)[1].split("pilot-seeds012)", 1)[0]
+    expected = "current_gine_base paperlike_csgnn_without_cs paperlike_gin_cc_R11 corrected_full_cem_K3_R6"
+    assert expected in integration
+    assert expected in pilot
+    assert "full_cem_bfs_cc" not in integration
+    assert "full_cem_bfs_cc" not in pilot
+    assert "--seeds 0 --epochs 1" in integration
+    assert "--integration_smoke" in integration
+    assert "results/molhiv/parity_integration_seed0" in integration
+    assert "--seeds 0 1 2" in pilot
+    assert "--epochs 50" in pilot
+    assert "--early_stopping_patience 10" in pilot
+    assert "--convergence_protocol molhiv_parity_pilot" in pilot
+    assert "results/molhiv/parity_pilot_seeds012" in pilot
+    assert "results/molhiv/convergence_core_v2" not in integration
+    assert "results/molhiv/convergence_core_v2" not in pilot

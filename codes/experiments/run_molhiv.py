@@ -28,9 +28,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 REPO_CODES = REPO_ROOT / "codes"
 sys.path.insert(0, str(REPO_CODES))
 
-from csgnn.cem_adapters import CCFeatAdapter, HopStratifiedAdapter
+from csgnn.cem_adapters import CCFeatAdapter, HopStratifiedAdapter, NormalizedCCFeatAdapter, NormalizedHopStratifiedAdapter
 from csgnn.cem_preprocessing import CEM_CACHE_SCHEMA_VERSION, PREPROCESSING_VERSION, bfs_hop_edge_index
 from csgnn.cem_variants import CYCLE_ENUM_BACKEND, PATH_ENUM_BACKEND_CP, PATHMASK_BACKEND_BFS, require_variant, variant_metadata
+from csgnn.conv import CSGNNConv, global_add_pool
 from csgnn.experiment_harness import select_device, set_seed
 from csgnn.experiment_timing import peak_gpu_mem_mb
 from scripts.check_molecular_environment import build_report as build_molecular_environment_report
@@ -59,6 +60,10 @@ RUN_FIELDS = [
     "epoch_budget_previous", "epoch_budget_current", "epoch_budget_change_reason",
     "target_num_params", "actual_num_params", "absolute_param_difference",
     "parameter_difference_pct", "parameter_match_status",
+    "hop1_source", "pathmask_extra_hops_start", "double_count_1hop",
+    "path_aggregation", "path_message_norm", "path_gate_init",
+    "cc_gate_init", "channel_norm",
+    "reproduction_fidelity", "not_exact_reproduction", "missing_legacy_fields_json",
     "smoke_subset_seed", "smoke_subset_class_aware",
     "smoke_train_size", "smoke_valid_size", "smoke_test_size",
     "smoke_train_positive", "smoke_train_negative",
@@ -102,9 +107,30 @@ COST_MANIFEST_FIELDS = [
 ]
 
 MOLHIV_NUM_GRAPHS = 41127
-STRUCTURAL_CACHE_VARIANTS = {"ccfeat_binary_count", "pathmask_bfs", "full_cem_bfs_cc"}
+STRUCTURAL_CACHE_VARIANTS = {
+    "ccfeat_binary_count",
+    "ccfeat_binary_count_R6",
+    "ccfeat_binary_R11_paperlike",
+    "pathmask_bfs",
+    "full_cem_bfs_cc",
+    "legacy_current_full_cem_k3r6_double1hop",
+    "full_cem_no_dup1hop",
+    "corrected_full_cem",
+    "corrected_full_cem_K3_R6",
+    "corrected_full_cem_K3_R11",
+    "paperlike_gin_cc_R11",
+}
 DATASET_NAME = "ogbg-molhiv"
 DATASET_RELEASE = "ogb-1.3.6-ogbg-molhiv"
+MISSING_LEGACY_FIELDS = [
+    "exact_molhiv_code_commit",
+    "reported_82_22_seed_protocol",
+    "exact_section_4_4_molhiv_feature_code",
+    "paper_checkpoint_selection_trace",
+    "paper_test_evaluation_trace",
+    "paper_batch_size_implementation",
+    "paper_k_selection_source",
+]
 
 STUDENT_T_975 = {
     1: 12.7062047364,
@@ -418,6 +444,8 @@ def canonical_structural_cache_config(
     cache_schema_version: int = CEM_CACHE_SCHEMA_VERSION,
 ) -> dict[str, Any]:
     meta = variant_metadata(variant)
+    cc_length_bins = cc_feature_bins_for_variant(variant, cycle_radius_R)
+    cc_channels = cc_feature_channels_for_variant(variant, cycle_radius_R)
     return {
         "cache_schema_version": int(cache_schema_version),
         "preprocessing_version": preprocessing_version,
@@ -430,10 +458,55 @@ def canonical_structural_cache_config(
         "path_enum_backend": PATH_ENUM_BACKEND_CP if meta["use_pathmask"] else "none",
         "cycle_enum_backend": CYCLE_ENUM_BACKEND if meta["use_ccfeat"] else "none",
         "ccfeat_variant": meta["ccfeat_variant"],
+        "cc_length_bins": cc_length_bins,
+        "cc_feature_channels": cc_channels,
         "hop_weight_sharing": "shared_by_hop" if meta["use_pathmask"] else "none",
+        "pathmask_hops_start": 2 if meta.get("corrected_pathmask") else (1 if meta["use_pathmask"] else 0),
+        "path_aggregation": "mean" if meta.get("corrected_pathmask") else "sum",
+        "channel_norm": "layernorm" if meta.get("corrected_pathmask") else "none",
+        "structural_normalization_version": "normalized_no_dup1hop_v1" if meta.get("corrected_pathmask") else "legacy_sum_v1",
         "cycle_length_bound": max(3, int(cycle_radius_R)),
         "path_length_bound": int(path_radius_K),
         "source_graph_digest_version": source_graph_digest_version,
+    }
+
+
+def cc_feature_bins_for_variant(variant: str, cycle_radius: int) -> list[int]:
+    meta = variant_metadata(variant)
+    if not meta["use_ccfeat"]:
+        return []
+    if meta["ccfeat_variant"] == "binary_R11_paperlike":
+        return list(range(4, 12))
+    return list(range(3, int(cycle_radius) + 1))
+
+
+def cc_feature_channels_for_variant(variant: str, cycle_radius: int) -> list[str]:
+    bins = cc_feature_bins_for_variant(variant, cycle_radius)
+    meta = variant_metadata(variant)
+    if not bins:
+        return []
+    if meta["ccfeat_variant"] == "binary_R11_paperlike":
+        return [f"binary_len_{length}" for length in bins]
+    return [f"binary_len_{length}" for length in bins] + [f"log1p_count_len_{length}" for length in bins]
+
+
+def variant_semantics_metadata(args: argparse.Namespace) -> dict[str, Any]:
+    meta = variant_metadata(args.variant)
+    corrected = bool(meta.get("corrected_pathmask"))
+    paperlike = bool(meta.get("paperlike_reconstruction"))
+    use_pathmask = bool(meta["use_pathmask"])
+    return {
+        "hop1_source": "original_gine_edge_channel" if corrected else ("original_gine_plus_pathmask_hop1" if use_pathmask else "original_gine_edge_channel"),
+        "pathmask_extra_hops_start": 2 if corrected else (1 if use_pathmask else ""),
+        "double_count_1hop": False if corrected or not use_pathmask else True,
+        "path_aggregation": args.path_aggregation if corrected else ("sum" if use_pathmask else ""),
+        "path_message_norm": args.channel_norm if corrected else ("none" if use_pathmask else ""),
+        "path_gate_init": args.path_gate_init if corrected else "",
+        "cc_gate_init": args.cc_gate_init if meta["use_ccfeat"] and (corrected or paperlike) else "",
+        "channel_norm": args.channel_norm if corrected or paperlike else "",
+        "reproduction_fidelity": "paper_faithful_reconstruction" if paperlike else "",
+        "not_exact_reproduction": True if paperlike else False,
+        "missing_legacy_fields_json": json.dumps(MISSING_LEGACY_FIELDS, sort_keys=True) if paperlike else "",
     }
 
 
@@ -848,6 +921,27 @@ def chordless_cycle_features(graph: nx.Graph, cycle_radius: int) -> tuple[torch.
     return feat, len(cycles), cycle_time, time.perf_counter() - feat_start, support_edges
 
 
+def paperlike_binary_cycle_features(graph: nx.Graph) -> tuple[torch.Tensor, int, float, float, int]:
+    cycle_start = time.perf_counter()
+    cycles = [tuple(cycle) for cycle in nx.chordless_cycles(graph, length_bound=11)]
+    cycle_time = time.perf_counter() - cycle_start
+    feat_start = time.perf_counter()
+    bins = list(range(4, 12))
+    col = {length: idx for idx, length in enumerate(bins)}
+    feat = torch.zeros((graph.number_of_nodes(), len(bins)), dtype=torch.float)
+    support_edges = 0
+    kept_cycles = 0
+    for cycle in cycles:
+        c = col.get(len(cycle))
+        if c is None:
+            continue
+        kept_cycles += 1
+        support_edges += len(cycle) * (len(cycle) - 1)
+        for node in cycle:
+            feat[int(node), c] = 1.0
+    return feat, kept_cycles, cycle_time, time.perf_counter() - feat_start, support_edges
+
+
 def prepare_graph(
     data: Data,
     *,
@@ -881,7 +975,10 @@ def prepare_graph(
             setattr(out, f"hop_edge_index_{hop}", edge_index)
         meta["num_cp_support_edges"] = sum(int(edge_index.size(1)) for edge_index in hops.values())
     if spec.use_ccfeat:
-        feat, ncycles, cycle_t, feat_t, cc_edges = chordless_cycle_features(graph, cycle_radius)
+        if spec.ccfeat_variant == "binary_R11_paperlike":
+            feat, ncycles, cycle_t, feat_t, cc_edges = paperlike_binary_cycle_features(graph)
+        else:
+            feat, ncycles, cycle_t, feat_t, cc_edges = chordless_cycle_features(graph, cycle_radius)
         out.ccfeat = feat
         meta["num_chordless_cycles"] = ncycles
         meta["cycle_enum_time_sec"] = cycle_t
@@ -1438,6 +1535,10 @@ class MolHIVGINE(nn.Module):
         dropout: float,
         path_radius: int,
         cc_dim: int,
+        path_aggregation: str = "mean",
+        channel_norm: str = "layernorm",
+        path_gate_init: float = 0.1,
+        cc_gate_init: float = 0.1,
     ):
         super().__init__()
         self.variant = variant
@@ -1447,22 +1548,60 @@ class MolHIVGINE(nn.Module):
         self.atom_encoder = AtomEncoder(hidden_dim)
         self.bond_encoder = BondEncoder(hidden_dim)
         self.convs = nn.ModuleList()
+        self.csgnn_convs = None
         self.dropout = nn.Dropout(dropout)
-        for _ in range(num_layers):
-            mlp = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, hidden_dim))
-            self.convs.append(GINEConv(mlp))
-        self.cc_adapter = CCFeatAdapter(cc_dim, hidden_dim) if self.spec.use_ccfeat else None
-        self.path_adapter = HopStratifiedAdapter(hidden_dim, path_radius, share_hop_weights=True) if self.spec.use_pathmask else None
+        if variant == "paperlike_csgnn_without_cs":
+            self.csgnn_convs = nn.ModuleList(
+                CSGNNConv(
+                    hidden_dim,
+                    hidden_dim,
+                    k=path_radius,
+                    use_cp=False,
+                    use_cc=False,
+                    stratified_cp=True,
+                    preserve_original_edges=True,
+                )
+                for _ in range(num_layers)
+            )
+        else:
+            for _ in range(num_layers):
+                mlp = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, hidden_dim))
+                self.convs.append(GINEConv(mlp))
+        corrected = bool(self.spec.corrected_pathmask)
+        paperlike = bool(self.spec.paperlike_reconstruction)
+        self.cc_adapter = None
+        if self.spec.use_ccfeat:
+            if corrected or paperlike:
+                self.cc_adapter = NormalizedCCFeatAdapter(cc_dim, hidden_dim, channel_norm=channel_norm, gate_init=cc_gate_init)
+            else:
+                self.cc_adapter = CCFeatAdapter(cc_dim, hidden_dim)
+        self.path_adapter = None
+        if self.spec.use_pathmask:
+            if corrected:
+                self.path_adapter = NormalizedHopStratifiedAdapter(
+                    hidden_dim,
+                    path_radius,
+                    start_hop=2,
+                    aggregation=path_aggregation,
+                    channel_norm=channel_norm,
+                    gate_init=path_gate_init,
+                    share_hop_weights=True,
+                )
+            else:
+                self.path_adapter = HopStratifiedAdapter(hidden_dim, path_radius, share_hop_weights=True)
+        self.final_channel_norm = nn.LayerNorm(hidden_dim) if corrected and channel_norm == "layernorm" else None
         neutral_width = choose_neutral_adapter_width(hidden_dim)
         self.parameter_matched = (
             nn.Sequential(nn.Linear(hidden_dim, neutral_width), nn.ReLU(), nn.Linear(neutral_width, hidden_dim))
             if variant == "parameter_matched_base" else None
         )
+        self.paperlike_readout = variant == "paperlike_csgnn_without_cs"
         self.head = nn.Linear(hidden_dim, 1)
 
     def _hop_edges(self, batch: Data) -> dict[int, torch.Tensor]:
         edges = {}
-        for name in dir(batch):
+        names = list(batch.keys()) if hasattr(batch, "keys") else dir(batch)
+        for name in names:
             if name.startswith("hop_edge_index_"):
                 hop = int(name.rsplit("_", 1)[1])
                 value = getattr(batch, name)
@@ -1472,18 +1611,26 @@ class MolHIVGINE(nn.Module):
 
     def forward(self, batch: Data) -> torch.Tensor:
         h = self.atom_encoder(batch.x)
-        edge_attr = self.bond_encoder(batch.edge_attr)
-        for conv in self.convs:
-            h = conv(h, batch.edge_index, edge_attr)
-            h = torch.relu(h)
-            h = self.dropout(h)
+        if self.csgnn_convs is not None:
+            for conv in self.csgnn_convs:
+                h_next = conv(h, edge_index=batch.edge_index, cp_edges_by_hop=None, cc_membership=None)
+                h = h + h_next if h_next.shape == h.shape else h_next
+                h = self.dropout(torch.relu(h))
+        else:
+            edge_attr = self.bond_encoder(batch.edge_attr)
+            for conv in self.convs:
+                h = conv(h, batch.edge_index, edge_attr)
+                h = torch.relu(h)
+                h = self.dropout(h)
         if self.path_adapter is not None:
             h = self.path_adapter(h, self._hop_edges(batch))
         if self.cc_adapter is not None:
             h = self.cc_adapter(h, getattr(batch, "ccfeat", None))
+        if self.final_channel_norm is not None:
+            h = self.final_channel_norm(h)
         if self.parameter_matched is not None:
             h = h + self.parameter_matched(h)
-        graph_h = global_mean_pool(h, batch.batch)
+        graph_h = global_add_pool(h, batch.batch) if self.paperlike_readout else global_mean_pool(h, batch.batch)
         return self.head(graph_h)
 
 
@@ -1665,6 +1812,10 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             dropout=args.dropout,
             path_radius=args.path_radius,
             cc_dim=cc_dim,
+            path_aggregation=args.path_aggregation,
+            channel_norm=args.channel_norm,
+            path_gate_init=args.path_gate_init,
+            cc_gate_init=args.cc_gate_init,
         ).to(device)
         optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
         seed_wall_start = time.perf_counter()
@@ -1790,6 +1941,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
         pathmask_backend = meta["pathmask_backend"] if meta["use_pathmask"] else "none"
         path_enum_backend = PATH_ENUM_BACKEND_CP if meta["use_pathmask"] else "none"
         cycle_enum_backend = CYCLE_ENUM_BACKEND if meta["use_ccfeat"] else "none"
+        semantics_meta = variant_semantics_metadata(args)
         rows.append({
             "track": args.track,
             "dataset": "ogbg-molhiv",
@@ -1868,6 +2020,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "test_used_for_configuration_selection": False,
             **budget_fields,
             **param_meta,
+            **semantics_meta,
             **split_meta,
         })
     return rows, summarize_rows(rows, summary_scope_for_args(args)), epoch_rows
@@ -1887,7 +2040,7 @@ def row_belongs_to_summary(row: dict, summary_scope: str) -> bool:
     if summary_scope == "integration":
         return protocol == "integration_smoke" and truthy(row.get("integration_smoke", False))
     if summary_scope == "convergence_pilot":
-        return protocol in {"convergence_pilot", "convergence_pilot_v2"} and truthy(row.get("pilot_only", False))
+        return protocol in {"convergence_pilot", "convergence_pilot_v2", "molhiv_parity_pilot"} and truthy(row.get("pilot_only", False))
     if summary_scope == "legacy":
         return track == "legacy_reproduction" and row.get("legacy_fidelity") == "partial"
     if summary_scope == "final":
@@ -2139,6 +2292,8 @@ def planned_cost_manifest_entries(path_radius: int = 3, cycle_radius: int = 6) -
         ("convergence-core-seeds012", ["base", "parameter_matched_base", "full_cem_bfs_cc"], [0, 1, 2], 30, 10, "warm structural cache expected for full_cem_bfs_cc after precompute-pilot-caches"),
         ("convergence-core-v2-seeds012", ["base", "parameter_matched_base", "full_cem_bfs_cc"], [0, 1, 2], 50, 10, "warm V2 structural cache expected for full_cem_bfs_cc; validation-curve audit selected longer budget"),
         ("convergence-components-seeds012", ["base", "ccfeat_binary_count", "pathmask_bfs", "full_cem_bfs_cc"], [0, 1, 2], 30, 10, "warm structural cache expected for structural variants after precompute-pilot-caches"),
+        ("molhiv-parity-integration-seed0", ["current_gine_base", "paperlike_csgnn_without_cs", "paperlike_gin_cc_R11", "corrected_full_cem_K3_R6"], [0], 1, 0, "integration-only parity smoke; structural variants require matching V2 cache"),
+        ("molhiv-parity-pilot-seeds012", ["current_gine_base", "paperlike_csgnn_without_cs", "paperlike_gin_cc_R11", "corrected_full_cem_K3_R6"], [0, 1, 2], 50, 10, "warm V2 cache expected for structural parity variants"),
     ]
     entries = []
     for mode, variants, seeds, epochs, patience, cache_reuse in modes:
@@ -2215,6 +2370,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hidden_dim", type=int, default=64)
     parser.add_argument("--num_layers", type=int, default=3)
     parser.add_argument("--dropout", type=float, default=0.0)
+    parser.add_argument("--path_gate_init", type=float, default=0.1)
+    parser.add_argument("--cc_gate_init", type=float, default=0.1)
+    parser.add_argument("--path_aggregation", choices=["mean", "sum"], default="mean")
+    parser.add_argument("--channel_norm", choices=["layernorm", "none"], default="layernorm")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--pilot_data_only", action="store_true")
     parser.add_argument("--precompute_cache_only", action="store_true")
