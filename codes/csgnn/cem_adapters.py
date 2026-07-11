@@ -24,6 +24,27 @@ def aggregate_mean(x: torch.Tensor, edge_index: torch.Tensor | None, num_nodes: 
     return summed / deg.clamp_min(1.0)
 
 
+def destination_support_mask(
+    edge_index: torch.Tensor | None,
+    num_nodes: int,
+    *,
+    device: torch.device | str,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    mask = torch.zeros((int(num_nodes), 1), device=device, dtype=dtype)
+    if edge_index is None:
+        return mask
+    if not isinstance(edge_index, torch.Tensor):
+        raise TypeError("edge_index must be a torch.Tensor or None")
+    if edge_index.dim() != 2 or edge_index.size(0) != 2:
+        raise ValueError(f"edge_index must have shape [2, num_edges], got {tuple(edge_index.shape)}")
+    if edge_index.numel() == 0:
+        return mask
+    dst = edge_index[1].long().to(device)
+    mask[dst] = 1.0
+    return mask
+
+
 class CCFeatAdapter(nn.Module):
     def __init__(self, cc_dim: int, hidden_dim: int):
         super().__init__()
@@ -116,6 +137,9 @@ class NormalizedHopStratifiedAdapter(nn.Module):
         for idx, hop in enumerate(range(self.start_hop, self.path_radius_K + 1)):
             edges = hop_edge_index.get(hop)
             edges = edges.to(h.device) if edges is not None else None
+            support_mask = destination_support_mask(edges, num_nodes, device=h.device, dtype=h.dtype)
+            if bool(torch.count_nonzero(support_mask).item() == 0):
+                continue
             if self.aggregation == "mean":
                 msg = aggregate_mean(h, edges, num_nodes)
             else:
@@ -127,7 +151,8 @@ class NormalizedHopStratifiedAdapter(nn.Module):
             msg = msg + self.hop_embedding.weight[idx].view(1, -1)
             if self.norms is not None:
                 msg = self.norms[idx](msg)
-            out = out + torch.sigmoid(self.gates[idx]) * msg
+            msg = torch.sigmoid(self.gates[idx]) * msg
+            out = out + msg * support_mask
         return h + out
 
 

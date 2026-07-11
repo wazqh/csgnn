@@ -5,6 +5,7 @@ from typing import Any
 
 
 MOLHIV_IMPLEMENTATION_VERSION = "molhiv_contracts_v1"
+CORRECTED_ZERO_SUPPORT_IMPLEMENTATION_VERSION = "molhiv_contracts_v2_zero_support_exact"
 
 MODEL_FAMILIES = frozenset({
     "current_gine",
@@ -53,6 +54,7 @@ class MolHIVVariantContract:
     implementation_id: str
     implementation_version: str = MOLHIV_IMPLEMENTATION_VERSION
     double_count_1hop: bool = False
+    zero_support_update: str = "not_applicable"
 
     def __post_init__(self) -> None:
         if self.model_family not in MODEL_FAMILIES:
@@ -88,7 +90,9 @@ def _contract(
     training_enabled: bool = True,
     reason_if_disabled: str = "",
     implementation_id: str,
+    implementation_version: str = MOLHIV_IMPLEMENTATION_VERSION,
     double_count_1hop: bool = False,
+    zero_support_update: str = "not_applicable",
 ) -> MolHIVVariantContract:
     return MolHIVVariantContract(
         name=name,
@@ -112,7 +116,9 @@ def _contract(
         training_enabled=training_enabled,
         reason_if_disabled=reason_if_disabled,
         implementation_id=implementation_id,
+        implementation_version=implementation_version,
         double_count_1hop=double_count_1hop,
+        zero_support_update=zero_support_update,
     )
 
 
@@ -197,6 +203,8 @@ MOLHIV_CONTRACTS: dict[str, MolHIVVariantContract] = {
         cc_channels="binary_and_log1p_count_per_length",
         structural_placement="post_backbone_once",
         implementation_id=_CORRECTED_FULL_CEM_ID,
+        implementation_version=CORRECTED_ZERO_SUPPORT_IMPLEMENTATION_VERSION,
+        zero_support_update="exact_zero",
     ),
     "corrected_full_cem": _contract(
         "corrected_full_cem",
@@ -213,6 +221,8 @@ MOLHIV_CONTRACTS: dict[str, MolHIVVariantContract] = {
         cc_channels="binary_and_log1p_count_per_length",
         structural_placement="post_backbone_once",
         implementation_id=_CORRECTED_FULL_CEM_ID,
+        implementation_version=CORRECTED_ZERO_SUPPORT_IMPLEMENTATION_VERSION,
+        zero_support_update="exact_zero",
     ),
     "corrected_full_cem_K3_R6": _contract(
         "corrected_full_cem_K3_R6",
@@ -230,6 +240,8 @@ MOLHIV_CONTRACTS: dict[str, MolHIVVariantContract] = {
         cc_channels="binary_and_log1p_count_per_length",
         structural_placement="post_backbone_once",
         implementation_id=_CORRECTED_FULL_CEM_ID,
+        implementation_version=CORRECTED_ZERO_SUPPORT_IMPLEMENTATION_VERSION,
+        zero_support_update="exact_zero",
     ),
     "reconstruction_gine_cc_lenbin_R11": _contract(
         "reconstruction_gine_cc_lenbin_R11",
@@ -371,4 +383,5 @@ def contract_metadata(contract: MolHIVVariantContract, *, cycle_radius: int) -> 
         "reconstruction": contract.reconstruction,
         "not_exact_reproduction": contract.not_exact_reproduction,
         "double_count_1hop": contract.double_count_1hop,
+        "zero_support_update": contract.zero_support_update,
     }

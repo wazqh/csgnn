@@ -28,6 +28,7 @@ from experiments.run_molhiv import (
     MOLHIV_NUM_GRAPHS,
     count_parameters,
     neutral_adapter_num_params,
+    parameter_activity_from_gradients,
     rocauc_precondition,
     split_indices,
     stable_hash,
@@ -36,7 +37,12 @@ from experiments.run_molhiv import (
     read_csv,
 )
 from csgnn.cem_variants import variant_metadata
-from csgnn.cem_adapters import aggregate_mean
+from csgnn.cem_adapters import (
+    HopStratifiedAdapter,
+    NormalizedHopStratifiedAdapter,
+    aggregate_mean,
+    destination_support_mask,
+)
 from csgnn.molhiv_contracts import MOLHIV_CONTRACTS, available_molhiv_variants, require_molhiv_contract
 
 
@@ -374,6 +380,96 @@ def test_parameter_matched_base_parameters_participate_in_backward():
     grads = [param.grad for name, param in model.named_parameters() if name.startswith("parameter_matched")]
     assert grads
     assert all(grad is not None for grad in grads)
+
+
+def _triangle_graph() -> Data:
+    x = torch.tensor([[6, 0, 0, 0, 0, 0, 0, 0, 0]] * 3, dtype=torch.long)
+    edge_index = torch.tensor([[0, 1, 1, 2, 2, 0], [1, 0, 2, 1, 0, 2]], dtype=torch.long)
+    edge_attr = torch.zeros((6, 3), dtype=torch.long)
+    return Data(x=x, edge_index=edge_index, edge_attr=edge_attr, y=torch.tensor([[1.0]]), num_nodes=3)
+
+
+def _cycle4_graph() -> Data:
+    x = torch.tensor([[6, 0, 0, 0, 0, 0, 0, 0, 0]] * 4, dtype=torch.long)
+    edge_index = torch.tensor([[0, 1, 1, 2, 2, 3, 3, 0], [1, 0, 2, 1, 3, 2, 0, 3]], dtype=torch.long)
+    edge_attr = torch.zeros((8, 3), dtype=torch.long)
+    return Data(x=x, edge_index=edge_index, edge_attr=edge_attr, y=torch.tensor([[1.0]]), num_nodes=4)
+
+
+def _single_batch(data: Data):
+    from torch_geometric.loader import DataLoader
+
+    return next(iter(DataLoader([data], batch_size=1)))
+
+
+def test_base_gine_bond_encoder_parameters_are_active_after_backward():
+    batch = _single_batch(_mol_graph())
+    model = MolHIVGINE(variant="base", hidden_dim=64, num_layers=3, dropout=0.0, path_radius=3, cc_dim=0)
+    model(batch).sum().backward()
+    bond_grads = [param.grad for name, param in model.named_parameters() if name.startswith("bond_encoder")]
+    assert bond_grads
+    assert all(grad is not None for grad in bond_grads)
+
+
+def test_reconstruction_gine_cc_lenbin_R11_has_no_pathmask_parameters():
+    model = MolHIVGINE(
+        variant="reconstruction_gine_cc_lenbin_R11",
+        hidden_dim=64,
+        num_layers=3,
+        dropout=0.0,
+        path_radius=3,
+        cc_dim=8,
+    )
+    assert model.path_adapter is None
+    assert not [name for name, _ in model.named_parameters() if name.startswith("path_adapter")]
+
+
+def test_corrected_full_cem_path_and_cc_parameters_are_active_with_nonempty_features():
+    prepared, _ = prepare_graph(_cycle4_graph(), graph_id=0, variant="corrected_full_cem_K3_R6", path_radius=2, cycle_radius=6)
+    assert hasattr(prepared, "hop_edge_index_2")
+    assert float(prepared.ccfeat.sum()) > 0.0
+    batch = _single_batch(prepared)
+    model = MolHIVGINE(
+        variant="corrected_full_cem_K3_R6",
+        hidden_dim=64,
+        num_layers=3,
+        dropout=0.0,
+        path_radius=2,
+        cc_dim=prepared.ccfeat.size(1),
+    )
+    model(batch).sum().backward()
+    path_grads = [param.grad for name, param in model.named_parameters() if name.startswith("path_adapter")]
+    cc_grads = [param.grad for name, param in model.named_parameters() if name.startswith("cc_adapter")]
+    assert path_grads
+    assert cc_grads
+    assert all(grad is not None for grad in path_grads)
+    assert all(grad is not None for grad in cc_grads)
+
+
+def test_parameter_activity_report_matches_grad_none_parameters_after_backward():
+    batch = _single_batch(_mol_graph())
+    model = MolHIVGINE(variant="base", hidden_dim=64, num_layers=3, dropout=0.0, path_radius=3, cc_dim=0)
+    unchecked = molhiv.unchecked_parameter_activity(model)
+    assert unchecked["parameter_activity_status"] == "not_checked"
+    model(batch).sum().backward()
+    report = parameter_activity_from_gradients(model)
+    inactive_names = sorted(name for name, param in model.named_parameters() if param.requires_grad and param.grad is None)
+    assert report["parameter_activity_status"] == "verified"
+    assert report["total_trainable_params"] == report["active_trainable_params"] + report["inactive_trainable_params"]
+    assert report["inactive_parameter_names"] == "|".join(inactive_names)
+
+
+def test_train_one_epoch_reports_activity_only_after_real_backward():
+    from torch_geometric.loader import DataLoader
+
+    model = MolHIVGINE(variant="parameter_matched_base", hidden_dim=64, num_layers=3, dropout=0.0, path_radius=3, cc_dim=0)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
+    loss, report = molhiv.train_one_epoch(model, DataLoader([_mol_graph()], batch_size=1), optimizer, torch.device("cpu"))
+    assert loss > 0.0
+    assert report["parameter_activity_status"] == "verified"
+    assert report["total_trainable_params"] == count_parameters(model)
+    assert report["total_trainable_params"] == report["active_trainable_params"] + report["inactive_trainable_params"]
+    assert report["inactive_parameter_names"] == ""
 
 
 def test_parameter_matched_base_output_shape_matches_base_and_preserves_edges():
@@ -746,6 +842,15 @@ def test_core_variants_all_write_same_epoch_schema_and_v2_budget_metadata():
         assert rows[0]["epoch_budget_change_reason"] == "validation_curve_boundary_and_logging_gap"
 
 
+def test_run_row_num_params_aliases_total_trainable_params_without_activity_check():
+    with tempfile.TemporaryDirectory() as tmp:
+        rows, _, _ = _run_training_with_validation_sequence([0.60], save_dir=Path(tmp))
+    row = rows[0]
+    assert row["num_params"] == row["total_trainable_params"]
+    assert row["parameter_activity_status"] == "not_checked"
+    assert row["total_trainable_params"] == row["active_trainable_params"] + row["inactive_trainable_params"]
+
+
 def test_checkpoint_best_last_resume_and_incompatible_config_rejected():
     with tempfile.TemporaryDirectory() as tmp:
         save_dir = Path(tmp)
@@ -860,6 +965,18 @@ def test_run_rows_contain_edge_preservation_and_wall_time_metadata():
         "epoch_budget_previous",
         "epoch_budget_current",
         "epoch_budget_change_reason",
+    ):
+        assert field in molhiv.RUN_FIELDS
+
+
+def test_run_rows_contain_parameter_activity_metadata():
+    for field in (
+        "total_trainable_params",
+        "active_trainable_params",
+        "inactive_trainable_params",
+        "inactive_parameter_names",
+        "parameter_activity_status",
+        "zero_support_update",
     ):
         assert field in molhiv.RUN_FIELDS
 
@@ -1350,6 +1467,114 @@ def test_mean_aggregation_semantics_for_extra_hops():
     assert torch.allclose(out[0], torch.tensor([0.0, 0.0]))
 
 
+def _leaky_normalized_path_adapter(*, share_hop_weights: bool = True) -> NormalizedHopStratifiedAdapter:
+    adapter = NormalizedHopStratifiedAdapter(
+        hidden_dim=4,
+        path_radius_K=3,
+        start_hop=2,
+        aggregation="mean",
+        channel_norm="layernorm",
+        gate_init=0.5,
+        share_hop_weights=share_hop_weights,
+    )
+    with torch.no_grad():
+        if share_hop_weights:
+            adapter.message.weight.zero_()
+            adapter.message.bias.copy_(torch.tensor([0.25, -0.10, 0.35, -0.20]))
+        else:
+            for msg in adapter.messages:
+                msg.weight.copy_(torch.eye(4))
+                msg.bias.copy_(torch.tensor([0.25, -0.10, 0.35, -0.20]))
+        adapter.hop_embedding.weight[0].copy_(torch.tensor([0.15, -0.05, 0.05, 0.25]))
+        adapter.hop_embedding.weight[1].copy_(torch.tensor([-0.20, 0.30, 0.10, -0.15]))
+        adapter.gates.fill_(0.0)
+    return adapter
+
+
+def test_destination_support_mask_none_and_empty_are_zero():
+    none_mask = destination_support_mask(None, 4, device="cpu", dtype=torch.float32)
+    empty_mask = destination_support_mask(torch.empty((2, 0), dtype=torch.long), 4, device="cpu", dtype=torch.float32)
+    assert none_mask.shape == (4, 1)
+    assert empty_mask.shape == (4, 1)
+    assert none_mask.dtype == torch.float32
+    assert float(none_mask.sum()) == 0.0
+    assert float(empty_mask.sum()) == 0.0
+
+
+def test_destination_support_mask_duplicate_destinations_are_binary():
+    edge_index = torch.tensor([[0, 2, 3], [1, 1, 3]], dtype=torch.long)
+    mask = destination_support_mask(edge_index, 5, device="cpu", dtype=torch.float64)
+    assert mask.dtype == torch.float64
+    assert mask.tolist() == [[0.0], [1.0], [0.0], [1.0], [0.0]]
+
+
+def test_destination_support_mask_rejects_malformed_edge_index():
+    try:
+        destination_support_mask(torch.empty((3, 2), dtype=torch.long), 4, device="cpu", dtype=torch.float32)
+    except ValueError as exc:
+        assert "shape [2, num_edges]" in str(exc)
+    else:
+        raise AssertionError("malformed edge_index unexpectedly accepted")
+
+
+def test_corrected_adapter_empty_hops_are_bitwise_identity():
+    torch.manual_seed(123)
+    h = torch.randn(6, 4)
+    adapter = _leaky_normalized_path_adapter()
+    empty = torch.empty((2, 0), dtype=torch.long)
+    out = adapter(h, {2: empty, 3: empty})
+    assert torch.equal(out, h)
+    assert float((out - h).abs().max()) == 0.0
+
+
+def test_corrected_adapter_partial_support_masks_all_unsupported_rows_after_bias_norm_and_gate():
+    torch.manual_seed(123)
+    h = torch.randn(6, 4)
+    adapter = _leaky_normalized_path_adapter()
+    edge_index = torch.tensor([[0, 2], [1, 3]], dtype=torch.long)
+    out = adapter(h, {2: edge_index, 3: torch.empty((2, 0), dtype=torch.long)})
+    supported = torch.tensor([1, 3], dtype=torch.long)
+    unsupported = torch.tensor([0, 2, 4, 5], dtype=torch.long)
+    assert torch.equal(out[unsupported], h[unsupported])
+    assert float((out[unsupported] - h[unsupported]).abs().max()) == 0.0
+    assert float((out[supported] - h[supported]).abs().max()) > 0.0
+
+
+def test_corrected_adapter_supported_hop_has_gradients_and_empty_hop_has_none():
+    torch.manual_seed(7)
+    h = torch.randn(6, 4, requires_grad=True)
+    adapter = _leaky_normalized_path_adapter(share_hop_weights=False)
+    edge_index = torch.tensor([[0, 2], [1, 3]], dtype=torch.long)
+    out = adapter(h, {2: edge_index, 3: torch.empty((2, 0), dtype=torch.long)})
+    loss = (out[[1, 3]] ** 2).sum()
+    loss.backward()
+    assert adapter.messages[0].weight.grad is not None
+    assert adapter.messages[0].bias.grad is not None
+    assert adapter.hop_embedding.weight.grad is not None
+    assert adapter.hop_embedding.weight.grad[0] is not None
+    assert adapter.gates.grad is not None
+    assert adapter.gates.grad[0] is not None
+    assert adapter.messages[1].weight.grad is None
+    assert adapter.messages[1].bias.grad is None
+    assert torch.all(adapter.hop_embedding.weight.grad[1] == 0)
+    assert adapter.gates.grad[1].item() == 0.0
+
+
+def test_historical_hop_stratified_adapter_empty_hop_behavior_is_unchanged():
+    torch.manual_seed(123)
+    h = torch.randn(6, 4)
+    adapter = HopStratifiedAdapter(hidden_dim=4, path_radius_K=2, share_hop_weights=True)
+    with torch.no_grad():
+        adapter.message.weight.zero_()
+        adapter.message.bias.copy_(torch.tensor([0.25, -0.10, 0.35, -0.20]))
+        adapter.hop_embedding.weight[0].copy_(torch.tensor([0.15, -0.05, 0.05, 0.25]))
+        adapter.hop_embedding.weight[1].copy_(torch.tensor([-0.20, 0.30, 0.10, -0.15]))
+        adapter.gates.fill_(0.0)
+    out = adapter(h, {1: torch.empty((2, 0), dtype=torch.long), 2: torch.empty((2, 0), dtype=torch.long)})
+    assert not torch.equal(out, h)
+    assert float((out - h).abs().max()) > 0.0
+
+
 def test_corrected_path_and_cc_layernorm_gate_initialization():
     model = MolHIVGINE(
         variant="corrected_full_cem_K3_R6",
@@ -1581,6 +1806,20 @@ def test_corrected_full_cem_K3_R6_contract_is_no_duplicate():
     assert contract.path_support_semantics == "bfs_exact_hops_2_to_K"
     assert contract.path_aggregation == "mean"
     assert contract.path_channel_norm == "layernorm"
+
+
+def test_corrected_contract_versions_mark_exact_zero_support_update():
+    for variant in ("full_cem_no_dup1hop", "corrected_full_cem", "corrected_full_cem_K3_R6"):
+        contract = require_molhiv_contract(variant)
+        assert contract.implementation_version == "molhiv_contracts_v2_zero_support_exact"
+        assert contract.zero_support_update == "exact_zero"
+
+
+def test_historical_contract_versions_remain_v1():
+    for variant in ("pathmask_bfs", "full_cem_bfs_cc"):
+        contract = require_molhiv_contract(variant)
+        assert contract.implementation_version == "molhiv_contracts_v1"
+        assert contract.zero_support_update == "not_applicable"
 
 
 def test_actual_path_metadata_matches_produced_hop_tensors():

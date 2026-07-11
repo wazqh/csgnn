@@ -50,7 +50,9 @@ RUN_FIELDS = [
     "historical_reference", "reconstruction", "seed", "split_source",
     "train_size", "valid_size", "test_size", "metric", "valid_value", "test_value", "best_epoch",
     "metric_status", "selection_metric", "test_evaluations", "checkpoint_selection_split",
-    "num_params", "epochs", "batch_size", "lr", "weight_decay", "hidden_dim", "num_layers", "dropout",
+    "num_params", "total_trainable_params", "active_trainable_params", "inactive_trainable_params",
+    "inactive_parameter_names", "parameter_activity_status",
+    "epochs", "batch_size", "lr", "weight_decay", "hidden_dim", "num_layers", "dropout",
     "path_radius_K", "cycle_radius_R", "pathmask_backend", "path_enum_backend", "cycle_enum_backend",
     "num_chordless_cycles", "num_cp_support_edges", "num_cc_support_edges",
     "path_compile_time_sec", "cycle_enum_time_sec", "feature_build_time_sec", "preprocess_time_sec",
@@ -71,7 +73,7 @@ RUN_FIELDS = [
     "parameter_difference_pct", "parameter_match_status",
     "hop1_source", "pathmask_extra_hops_start", "double_count_1hop",
     "path_aggregation", "path_message_norm", "path_gate_init",
-    "cc_gate_init", "channel_norm",
+    "cc_gate_init", "channel_norm", "zero_support_update",
     "reproduction_fidelity", "not_exact_reproduction", "missing_legacy_fields_json",
     "smoke_subset_seed", "smoke_subset_class_aware",
     "smoke_train_size", "smoke_valid_size", "smoke_test_size",
@@ -1676,10 +1678,44 @@ def count_parameters(model: nn.Module) -> int:
     return sum(param.numel() for param in model.parameters() if param.requires_grad)
 
 
-def train_one_epoch(model: nn.Module, loader: DataLoader, optimizer, device: torch.device) -> float:
+def unchecked_parameter_activity(model: nn.Module, status: str = "not_checked") -> dict[str, Any]:
+    total = count_parameters(model)
+    return {
+        "total_trainable_params": total,
+        "active_trainable_params": 0,
+        "inactive_trainable_params": total,
+        "inactive_parameter_names": "|".join(sorted(name for name, param in model.named_parameters() if param.requires_grad)),
+        "parameter_activity_status": status,
+    }
+
+
+def parameter_activity_from_gradients(model: nn.Module) -> dict[str, Any]:
+    total = 0
+    active = 0
+    inactive_names = []
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        count = int(param.numel())
+        total += count
+        if param.grad is None:
+            inactive_names.append(name)
+        else:
+            active += count
+    return {
+        "total_trainable_params": total,
+        "active_trainable_params": active,
+        "inactive_trainable_params": total - active,
+        "inactive_parameter_names": "|".join(sorted(inactive_names)),
+        "parameter_activity_status": "verified",
+    }
+
+
+def train_one_epoch(model: nn.Module, loader: DataLoader, optimizer, device: torch.device) -> tuple[float, dict[str, Any]]:
     model.train()
     total = 0.0
     batches = 0
+    activity: dict[str, Any] | None = None
     loss_fn = nn.BCEWithLogitsLoss()
     for batch in loader:
         batch = batch.to(device)
@@ -1691,10 +1727,14 @@ def train_one_epoch(model: nn.Module, loader: DataLoader, optimizer, device: tor
             continue
         loss = loss_fn(pred[mask], y[mask])
         loss.backward()
+        if activity is None:
+            activity = parameter_activity_from_gradients(model)
         optimizer.step()
         total += float(loss.item())
         batches += 1
-    return total / max(1, batches)
+    if activity is None:
+        activity = unchecked_parameter_activity(model, status="no_train_batch")
+    return total / max(1, batches), activity
 
 
 @torch.no_grad()
@@ -1869,6 +1909,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
         test_evaluations = 0
         bad_epochs = 0
         seed_epoch_rows = []
+        parameter_activity = unchecked_parameter_activity(model)
         ckpt_dir = checkpoint_dir(getattr(args, "save_dir", REPO_ROOT / "tmp" / "molhiv_checkpoints"), args.variant, seed)
         best_path = ckpt_dir / "best.pt"
         last_path = ckpt_dir / "last.pt"
@@ -1887,7 +1928,13 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
                 best_state = best_payload["model_state_dict"]
         for epoch in range(start_epoch, args.epochs + 1):
             t0 = time.perf_counter()
-            train_loss = train_one_epoch(model, train_loader, optimizer, device)
+            train_result = train_one_epoch(model, train_loader, optimizer, device)
+            if isinstance(train_result, tuple):
+                train_loss, epoch_activity = train_result
+                if parameter_activity.get("parameter_activity_status") != "verified":
+                    parameter_activity = epoch_activity
+            else:
+                train_loss = train_result
             epoch_train_time = time.perf_counter() - t0
             train_time += epoch_train_time
             e0 = time.perf_counter()
@@ -2014,7 +2061,12 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "selection_metric": "valid_rocauc",
             "test_evaluations": test_evaluations,
             "checkpoint_selection_split": "valid",
-            "num_params": count_parameters(model),
+            "num_params": parameter_activity["total_trainable_params"],
+            "total_trainable_params": parameter_activity["total_trainable_params"],
+            "active_trainable_params": parameter_activity["active_trainable_params"],
+            "inactive_trainable_params": parameter_activity["inactive_trainable_params"],
+            "inactive_parameter_names": parameter_activity["inactive_parameter_names"],
+            "parameter_activity_status": parameter_activity["parameter_activity_status"],
             "epochs": args.epochs,
             "batch_size": args.batch_size,
             "lr": args.lr,
