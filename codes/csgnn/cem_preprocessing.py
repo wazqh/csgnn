@@ -3,8 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 import networkx as nx
 import torch
@@ -18,8 +19,51 @@ from .preprocessing import (
     original_edge_index,
 )
 
-CEM_CACHE_SCHEMA_VERSION = 2
-PREPROCESSING_VERSION = "molhiv_cem_v2"
+CEM_CACHE_SCHEMA_VERSION_V2 = 2
+PREPROCESSING_VERSION_V2 = "molhiv_cem_v2"
+CEM_CACHE_SCHEMA_VERSION = CEM_CACHE_SCHEMA_VERSION_V2
+PREPROCESSING_VERSION = PREPROCESSING_VERSION_V2
+
+CEM_CACHE_SCHEMA_VERSION_V3 = 3
+PREPROCESSING_VERSION_V3 = "molhiv_cem_v3_semantic_cache"
+V3_ARTIFACT_FORMAT_VERSION = "molhiv_structural_artifact_v3"
+
+
+@dataclass(frozen=True)
+class MolHIVStructuralPreprocessingSpec:
+    cache_schema_version: int
+    preprocessing_version: str
+    preprocessing_id: str
+    dataset: str
+    dataset_release: str
+    dataset_num_graphs: int
+    source_graph_digest_version: str
+    path_enabled: bool
+    path_support_semantics: str
+    path_backend: str
+    path_hop_start: int | None
+    path_hop_end: int | None
+    path_directedness: str
+    path_duplicate_policy: str
+    cc_enabled: bool
+    cycle_backend: str
+    cc_encoding: str
+    cc_length_bins: tuple[int, ...]
+    cc_channels: tuple[str, ...]
+    cc_value_transform: str
+    artifact_format_version: str
+
+    def canonical_dict(self) -> dict[str, Any]:
+        payload = asdict(self)
+        payload["cc_length_bins"] = list(self.cc_length_bins)
+        payload["cc_channels"] = list(self.cc_channels)
+        return payload
+
+    def canonical_json(self) -> str:
+        return json.dumps(self.canonical_dict(), sort_keys=True, separators=(",", ":"))
+
+    def config_hash(self) -> str:
+        return hashlib.sha256(self.canonical_json().encode("utf-8")).hexdigest()
 
 
 def _as_integer_graph(graph: nx.Graph) -> nx.Graph:

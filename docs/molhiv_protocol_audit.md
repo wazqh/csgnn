@@ -137,6 +137,94 @@ states are `cold`, `warm`, or `mixed` after V2 validation. `base` and
 `parameter_matched_base` use `cache_state=none` and do not resolve a V2
 structural cache root.
 
+## Semantic Structural Cache V3
+
+Schema V2 is a historical boundary for completed current-implementation runs.
+The constants remain available as `CEM_CACHE_SCHEMA_VERSION_V2 = 2` and
+`PREPROCESSING_VERSION_V2 = "molhiv_cem_v2"`. Historical V2 artifacts are not
+rewritten, relabeled, migrated, or copied into V3 roots. A V2 artifact can only
+be reused for its exact historical contract identity, schema version,
+preprocessing version, config hash, source graph digest, artifact metadata, and
+complete manifest. Corrected and reconstruction contracts never resolve to V2.
+
+Schema V3 is the corrected/reconstruction structural cache boundary:
+
+- `CEM_CACHE_SCHEMA_VERSION_V3 = 3`
+- `PREPROCESSING_VERSION_V3 = "molhiv_cem_v3_semantic_cache"`
+- default root:
+  `cache/molhiv/prepared_v3/{preprocessing_id}/{config_hash}/`
+- bounded smoke root:
+  `cache/molhiv/smoke_prepared_v3/{preprocessing_id}/{config_hash}/`
+
+The V3 identity is a model-independent
+`MolHIVStructuralPreprocessingSpec`. Its canonical JSON includes dataset and
+release, official graph count, source graph digest version, cache schema,
+preprocessing version, artifact format, PathMask enablement, path support
+semantics, path backend, stored hop range, directedness, duplicate policy,
+cycle backend, CC encoding, cycle length bins, CC channels, and count transform.
+It excludes requested variant aliases, backbone type, hidden dimension, dropout,
+number of layers, optimizer, learning rate, gate initializations, LayerNorm,
+model-side aggregation/fusion, output paths, seed, device, timestamps, and git
+commit. Git commit and tree are provenance fields, not semantic hash inputs.
+
+Canonical V3 preprocessing IDs currently defined are:
+
+- `bfs_exact_hops_2_3__cc_len3_6_binary_logcount` for corrected K=3/R=6 Full
+  CEM. It stores BFS exact hops 2 and 3, cycle bins 3..6, binary channels, and
+  log1p count channels.
+- `path_none__cc_len4_11_binary` for the explicit GINE CC R11 reconstruction.
+  It stores no path hops and binary cycle bins 4..11.
+- `path_none__cc_len3_6_binary_logcount` for corrected CC-only R6 if that
+  contract is represented later.
+
+Aliases `full_cem_no_dup1hop`, `corrected_full_cem`, and
+`corrected_full_cem_K3_R6` share the same V3 preprocessing ID and config hash
+when K=3 and R=6. The requested producer variant may appear in manifest
+provenance, but it is absent from canonical semantic JSON and does not affect
+cache identity.
+
+V3 artifacts store graph-derived structural supports/features only. Corrected
+PathMask stores only consumed hop levels 2..K; for K=3,
+`hop_levels_present=[2,3]` and hop 1 is absent. Reconstruction R11 stores
+`hop_levels_present=[]` and an empty path payload. V3 records original
+`edge_index` and `edge_attr` digests separately and does not count original
+GINE one-hop edges as PathMask support. For corrected V3 caches,
+`num_path_support_edges_built == num_path_support_edges_consumed`.
+
+Every V3 cache has `cache_scope=full_dataset` or `bounded_smoke`. Full-dataset
+scope requires all 41,127 official graph indices exactly once before
+`cache_complete=True`. Bounded smoke scope records exact graph indices and a
+`graph_indices_digest`; it can be complete only for that bounded set and cannot
+satisfy full-dataset training.
+
+V3 lifecycle APIs are separated:
+
+- `build_v3_cache(...)` writes artifacts under a project-local `build.lock`,
+  uses atomic temporary-file replacement, validates artifacts, and only then
+  publishes a complete manifest.
+- `validate_v3_cache(...)` reads and validates existing manifests/artifacts. It
+  does not create or repair artifacts, manifests, build state, or temporary
+  cache files.
+- `load_v3_cache(...)` validates a complete cache and then loads artifacts. It
+  does not build on miss.
+
+Normal corrected/reconstruction full-dataset training must pass
+`--require_complete_cache` and must find an exact complete V3 full-dataset
+cache before model construction and before epoch 1. Without that flag, the
+runner rejects the command with
+`full-dataset structural training requires an explicitly prebuilt and validated
+cache`. Cache miss, wrong scope, wrong hash, incomplete manifest, corrupt
+artifact, or source graph digest mismatch is a hard error.
+
+Task-3 CPU smoke modes are cache-only and bounded to at most 32 official graph
+IDs. They use `--precompute_cache_only` or `--validate_cache_only`,
+`--cache_scope bounded_smoke`, `--cache_limit_graphs 32`, `--device cpu`, and
+the smoke V3 cache root. They do not construct the training model, optimizer,
+checkpoints, validation/test evaluation, or CUDA preflight. Full-cache build
+modes are intentionally not exposed; seed-0 integration cannot build a full V3
+cache because corrected/reconstruction performance runs are not authorized and
+full-dataset structural training requires a prebuilt validated cache.
+
 ## Pilot Controls
 
 Pilot summaries use Student-t 95% intervals for `n >= 2`:

@@ -214,3 +214,53 @@ provenance is recovered.
 Reports must use the provenance classes
 `historical_current_implementation`, `corrected_current_implementation`, and
 `explicit_nonexact_reconstruction`.
+
+## Phase D.7 Cache Boundary Correction
+
+MolHIV structural cache construction is now separated from model training for
+corrected and reconstruction contracts. Existing schema V2 artifacts remain
+historical current-implementation evidence only:
+`CEM_CACHE_SCHEMA_VERSION_V2 = 2`,
+`PREPROCESSING_VERSION_V2 = "molhiv_cem_v2"`. They are not migrated, copied,
+or accepted as corrected/reconstruction cache hits.
+
+Corrected and reconstruction contracts resolve to schema V3:
+`CEM_CACHE_SCHEMA_VERSION_V3 = 3`,
+`PREPROCESSING_VERSION_V3 = "molhiv_cem_v3_semantic_cache"`. The V3 root layout
+is `cache/molhiv/prepared_v3/{preprocessing_id}/{config_hash}/`, with bounded
+CPU smoke caches isolated under `cache/molhiv/smoke_prepared_v3/`.
+
+The V3 config hash is a SHA-256 digest of canonical model-independent
+preprocessing JSON. It includes dataset/release, source graph digest version,
+path semantics and stored hop range, path backend/directedness/duplicate
+policy, cycle backend, CC encoding, length bins, binary/count channels, value
+transform, artifact format, schema, and preprocessing version. It excludes
+variant alias, backbone, hidden dimension, dropout, number of layers, optimizer,
+learning rate, path and CC gate initializations, LayerNorm, model-side fusion,
+seed, device, timestamps, output paths, and git commit. Git commit and tree are
+recorded as provenance only.
+
+Alias-independent identity is required. `full_cem_no_dup1hop`,
+`corrected_full_cem`, and `corrected_full_cem_K3_R6` share
+`bfs_exact_hops_2_3__cc_len3_6_binary_logcount` and the same V3 hash at K=3,
+R=6. The R11 reconstruction uses `path_none__cc_len4_11_binary` and a different
+hash.
+
+V3 stores only graph-derived features consumed by the contract. Corrected K=3
+stores exactly PathMask hops `[2,3]`; hop 1 remains the original GINE molecular
+edge channel and is not stored or counted as V3 PathMask support. The R11
+reconstruction stores no path hops and only binary cycle-length bins 4..11.
+
+Cache scope is explicit. A bounded 32-graph smoke cache records exact graph
+indices and can validate only that bounded scope; it cannot satisfy a
+full-dataset request. Full-dataset corrected/reconstruction training must pass
+`--require_complete_cache` and load an already complete V3 cache before model
+construction. Training never performs implicit V3 cache construction. Cache
+build, validation, and load are distinct APIs, and validation-only mode does not
+repair or create cache artifacts.
+
+This change is lifecycle and provenance work only. It does not modify model
+forward semantics, adapter numerical behavior, optimizer, epoch budget, split,
+evaluator, checkpoint/resume behavior, or result summary logic. It also does
+not authorize corrected or reconstruction performance runs, full 41,127-graph
+V3 preprocessing, or seed-0 integration cache construction.

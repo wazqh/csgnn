@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import argparse
 import csv
+import fcntl
+import getpass
 import hashlib
 import json
 import math
 import os
 import platform
 import random
+import socket
 import statistics
 import sys
 import time
@@ -29,7 +32,17 @@ REPO_CODES = REPO_ROOT / "codes"
 sys.path.insert(0, str(REPO_CODES))
 
 from csgnn.cem_adapters import CCFeatAdapter, HopStratifiedAdapter, NormalizedCCFeatAdapter, NormalizedHopStratifiedAdapter
-from csgnn.cem_preprocessing import CEM_CACHE_SCHEMA_VERSION, PREPROCESSING_VERSION, bfs_hop_edge_index
+from csgnn.cem_preprocessing import (
+    CEM_CACHE_SCHEMA_VERSION,
+    CEM_CACHE_SCHEMA_VERSION_V2,
+    CEM_CACHE_SCHEMA_VERSION_V3,
+    PREPROCESSING_VERSION,
+    PREPROCESSING_VERSION_V2,
+    PREPROCESSING_VERSION_V3,
+    V3_ARTIFACT_FORMAT_VERSION,
+    MolHIVStructuralPreprocessingSpec,
+    bfs_hop_edge_index,
+)
 from csgnn.cem_variants import CYCLE_ENUM_BACKEND, PATHMASK_BACKEND_BFS
 from csgnn.molhiv_contracts import (
     MolHIVVariantContract,
@@ -58,9 +71,12 @@ RUN_FIELDS = [
     "path_compile_time_sec", "cycle_enum_time_sec", "feature_build_time_sec", "preprocess_time_sec",
     "train_time_sec", "eval_time_sec", "inference_time_sec", "total_time_sec", "total_wall_time_sec",
     "cache_state", "cold_preprocess_time_sec", "warm_artifact_load_time_sec",
-    "cache_schema_version", "preprocessing_version", "structural_config_hash",
-    "cache_manifest_path", "source_graph_digest_validation", "cache_provenance_status",
-    "cache_created_git_commit", "cache_validated_by_git_commit", "provenance_warning",
+    "cache_schema_version", "preprocessing_version", "preprocessing_id", "structural_config_hash",
+    "cache_manifest_path", "cache_scope", "hop_levels_present", "path_hop_end",
+    "num_path_support_edges_built", "num_path_support_edges_consumed",
+    "source_graph_digest_validation", "cache_provenance_status", "cache_validation_status",
+    "cache_created_git_commit", "cache_validated_by_git_commit", "created_git_commit",
+    "created_git_tree", "validated_by_git_commit", "validated_by_git_tree", "provenance_warning",
     "peak_gpu_mem_mb", "peak_cpu_mem_mb", "cache_hit", "cache_miss",
     "edge_index_preserved", "edge_attr_preserved",
     "device", "git_commit", "config_hash", "run_status", "error",
@@ -104,8 +120,10 @@ CACHE_PRECOMPUTE_FIELDS = [
     "expected_cache_files", "cache_files", "cache_complete", "cache_size_mb",
     "cache_state", "cache_hit", "cache_miss", "cold_preprocess_time_sec",
     "warm_artifact_load_time_sec", "edge_index_preserved", "edge_attr_preserved",
-    "cache_schema_version", "preprocessing_version", "structural_config_hash",
-    "cache_manifest_path", "source_graph_digest_validation", "cache_provenance_status",
+    "cache_schema_version", "preprocessing_version", "preprocessing_id",
+    "structural_config_hash", "cache_manifest_path", "cache_scope",
+    "hop_levels_present", "num_path_support_edges_built", "num_path_support_edges_consumed",
+    "source_graph_digest_validation", "cache_provenance_status", "cache_validation_status",
     "build_time_sec", "validation_time_sec", "num_chordless_cycles",
     "num_cp_support_edges", "num_cc_support_edges", "created_git_commit",
     "run_status", "error",
@@ -130,6 +148,7 @@ STRUCTURAL_CACHE_VARIANTS = {
 }
 DATASET_NAME = "ogbg-molhiv"
 DATASET_RELEASE = "ogb-1.3.6-ogbg-molhiv"
+V3_BOUNDED_SMOKE_MAX_GRAPHS = 32
 MISSING_LEGACY_FIELDS = [
     "exact_molhiv_code_commit",
     "reported_82_22_seed_protocol",
@@ -530,6 +549,845 @@ def structural_config_hash(config: dict[str, Any]) -> str:
     encoded = json.dumps(config, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:20]
 
+
+def git_tree_hash() -> str:
+    try:
+        import subprocess
+        return subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=REPO_ROOT, text=True).strip()
+    except Exception:
+        return "unknown"
+
+
+def git_worktree_dirty() -> bool:
+    try:
+        import subprocess
+        return bool(subprocess.check_output(["git", "status", "--short"], cwd=REPO_ROOT, text=True).strip())
+    except Exception:
+        return True
+
+
+def variant_uses_v3_cache(contract: MolHIVVariantContract) -> bool:
+    return contract.model_family in {"corrected_gine", "generic_csgnn_reconstruction"} and bool(contract.use_pathmask or contract.use_ccfeat)
+
+
+def v3_structural_preprocessing_spec(
+    *,
+    variant: str,
+    path_radius_K: int,
+    cycle_radius_R: int,
+    dataset: str = DATASET_NAME,
+    dataset_release: str = DATASET_RELEASE,
+    dataset_num_graphs: int = MOLHIV_NUM_GRAPHS,
+    source_graph_digest_version: str = "source_graph_digest_v1",
+) -> MolHIVStructuralPreprocessingSpec | None:
+    contract = require_molhiv_contract(variant)
+    if not variant_uses_v3_cache(contract):
+        return None
+    if contract.use_pathmask:
+        path_start = int(contract.path_hop_start)
+        path_end = int(path_radius_K)
+        path_enabled = True
+        path_backend = "bfs"
+        path_semantics = contract.path_support_semantics
+        path_directedness = "directed_target_to_source"
+        path_duplicate_policy = "deduplicate_sorted_pairs_per_hop"
+    else:
+        path_start = None
+        path_end = None
+        path_enabled = False
+        path_backend = "none"
+        path_semantics = "none"
+        path_directedness = "none"
+        path_duplicate_policy = "none"
+    bins = tuple(cc_feature_bins_for_variant(variant, cycle_radius_R, contract=contract))
+    if contract.cc_encoding == "cycle_length_3_to_R_binary_logcount":
+        cc_encoding = "cycle_length_binary_logcount"
+        cc_channels = ("binary", "log1p_count")
+        cc_value_transform = "binary_and_log1p_count"
+    elif contract.cc_encoding == "cycle_length_4_to_11_binary":
+        cc_encoding = "cycle_length_binary"
+        cc_channels = ("binary",)
+        cc_value_transform = "binary"
+    else:
+        cc_encoding = "none"
+        cc_channels = ()
+        cc_value_transform = "none"
+    if path_enabled and bins:
+        preprocessing_id = f"bfs_exact_hops_{path_start}_{path_end}__cc_len{bins[0]}_{bins[-1]}_binary_logcount"
+    elif bins and cc_channels == ("binary",):
+        preprocessing_id = f"path_none__cc_len{bins[0]}_{bins[-1]}_binary"
+    elif bins:
+        preprocessing_id = f"path_none__cc_len{bins[0]}_{bins[-1]}_binary_logcount"
+    else:
+        preprocessing_id = "path_none__cc_none"
+    return MolHIVStructuralPreprocessingSpec(
+        cache_schema_version=CEM_CACHE_SCHEMA_VERSION_V3,
+        preprocessing_version=PREPROCESSING_VERSION_V3,
+        preprocessing_id=preprocessing_id,
+        dataset=dataset,
+        dataset_release=dataset_release,
+        dataset_num_graphs=int(dataset_num_graphs),
+        source_graph_digest_version=source_graph_digest_version,
+        path_enabled=path_enabled,
+        path_support_semantics=path_semantics,
+        path_backend=path_backend,
+        path_hop_start=path_start,
+        path_hop_end=path_end,
+        path_directedness=path_directedness,
+        path_duplicate_policy=path_duplicate_policy,
+        cc_enabled=bool(contract.use_ccfeat),
+        cycle_backend=CYCLE_ENUM_BACKEND if contract.use_ccfeat else "none",
+        cc_encoding=cc_encoding,
+        cc_length_bins=bins,
+        cc_channels=cc_channels,
+        cc_value_transform=cc_value_transform,
+        artifact_format_version=V3_ARTIFACT_FORMAT_VERSION,
+    )
+
+
+def v3_config_hash(spec: MolHIVStructuralPreprocessingSpec) -> str:
+    return spec.config_hash()
+
+
+def v3_config_root(cache_root: str | Path, spec: MolHIVStructuralPreprocessingSpec, config_hash: str) -> Path:
+    root = Path(cache_root)
+    if root.name in {"prepared_v3", "smoke_prepared_v3"}:
+        return root / spec.preprocessing_id / config_hash
+    return root / "prepared_v3" / spec.preprocessing_id / config_hash
+
+
+def v3_artifact_path(config_root: Path, graph_id: int) -> Path:
+    return config_root / "artifacts" / f"graph_{int(graph_id):06d}.pt"
+
+
+def graph_indices_digest(indices: list[int]) -> str:
+    encoded = json.dumps([int(idx) for idx in indices], separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def v3_manifest_path(config_root: Path) -> Path:
+    return config_root / "manifest.json"
+
+
+def v3_expected_hop_levels(spec: MolHIVStructuralPreprocessingSpec) -> list[int]:
+    if not spec.path_enabled:
+        return []
+    return list(range(int(spec.path_hop_start), int(spec.path_hop_end) + 1))
+
+
+def v3_empty_cache_meta(
+    *,
+    spec: MolHIVStructuralPreprocessingSpec,
+    config_hash: str,
+    cache_root: Path,
+    cache_scope: str,
+    cache_state: str,
+    error: str = "",
+) -> dict[str, Any]:
+    return {
+        "cache_schema_version": spec.cache_schema_version,
+        "preprocessing_version": spec.preprocessing_version,
+        "preprocessing_id": spec.preprocessing_id,
+        "structural_config_hash": config_hash,
+        "cache_manifest_path": str(v3_manifest_path(cache_root)),
+        "cache_scope": cache_scope,
+        "cache_state": cache_state,
+        "cache_hit": 0,
+        "cache_miss": 0,
+        "cold_preprocess_time_sec": 0.0,
+        "warm_artifact_load_time_sec": 0.0,
+        "hop_levels_present": "|".join(str(level) for level in v3_expected_hop_levels(spec)),
+        "path_hop_start": spec.path_hop_start if spec.path_hop_start is not None else "",
+        "path_hop_end": spec.path_hop_end if spec.path_hop_end is not None else "",
+        "num_path_support_edges_built": 0,
+        "num_path_support_edges_consumed": 0,
+        "source_graph_digest_validation": "failed" if error else "",
+        "cache_provenance_status": "invalid" if error else "",
+        "cache_validation_status": "invalid" if error else "",
+        "created_git_commit": "",
+        "created_git_tree": "",
+        "validated_by_git_commit": "",
+        "validated_by_git_tree": "",
+        "edge_index_preserved": False,
+        "edge_attr_preserved": False,
+        "error": error,
+    }
+
+
+def _v3_build_state_payload(
+    *,
+    status: str,
+    spec: MolHIVStructuralPreprocessingSpec,
+    config_hash: str,
+    cache_scope: str,
+    expected_artifact_count: int,
+    written_artifact_count: int = 0,
+    error: str = "",
+    started_at: str | None = None,
+    finished_at: str | None = None,
+) -> dict[str, Any]:
+    now = datetime.now().isoformat(timespec="seconds")
+    return {
+        "status": status,
+        "builder_pid": os.getpid(),
+        "hostname": socket.gethostname(),
+        "user": getpass.getuser(),
+        "started_at": started_at or now,
+        "finished_at": finished_at or (now if status in {"complete", "failed"} else ""),
+        "producer_git_commit": git_commit(),
+        "producer_git_tree": git_tree_hash(),
+        "producer_worktree_dirty": git_worktree_dirty(),
+        "preprocessing_id": spec.preprocessing_id,
+        "config_hash": config_hash,
+        "cache_scope": cache_scope,
+        "expected_artifact_count": int(expected_artifact_count),
+        "written_artifact_count": int(written_artifact_count),
+        "error": error,
+    }
+
+
+def _v3_counts_from_prepared(data: Data, prepared: Data, meta: dict[str, Any]) -> dict[str, int]:
+    hop_levels = sorted(
+        int(name.rsplit("_", 1)[1])
+        for name in prepared.keys()
+        if str(name).startswith("hop_edge_index_") and isinstance(getattr(prepared, str(name)), torch.Tensor)
+    )
+    path_edges = sum(int(getattr(prepared, f"hop_edge_index_{level}").size(1)) for level in hop_levels)
+    return {
+        "num_original_directed_edges": int(data.edge_index.size(1)),
+        "num_path_support_edges_built": path_edges,
+        "num_path_support_edges_consumed": path_edges,
+        "num_cycles": int(meta.get("num_chordless_cycles", 0)),
+        "num_cc_memberships": int(meta.get("num_cc_support_edges", 0)),
+    }
+
+
+def v3_artifact_payload(
+    data: Data,
+    prepared: Data,
+    meta: dict[str, Any],
+    spec: MolHIVStructuralPreprocessingSpec,
+    config_hash: str,
+    graph_id: int,
+) -> dict[str, Any]:
+    original_edge_attr = data.edge_attr.detach().cpu() if getattr(data, "edge_attr", None) is not None else None
+    hop_levels = sorted(
+        int(name.rsplit("_", 1)[1])
+        for name in prepared.keys()
+        if str(name).startswith("hop_edge_index_") and isinstance(getattr(prepared, str(name)), torch.Tensor)
+    )
+    counts = _v3_counts_from_prepared(data, prepared, meta)
+    metadata = {
+        "artifact_schema_version": spec.artifact_format_version,
+        "cache_schema_version": spec.cache_schema_version,
+        "preprocessing_version": spec.preprocessing_version,
+        "graph_index": int(graph_id),
+        "source_graph_digest": source_graph_digest(data),
+        "preprocessing_id": spec.preprocessing_id,
+        "config_hash": config_hash,
+        "hop_levels_present": hop_levels,
+        "cc_length_bins": list(spec.cc_length_bins),
+        "cc_feature_channels": cc_feature_channels_for_v3_spec(spec),
+        "original_num_nodes": int(data.num_nodes),
+        "original_num_directed_edges": int(data.edge_index.size(1)),
+        "original_edge_digest": tensor_digest(data.edge_index),
+        "original_edge_attr_digest": tensor_digest(original_edge_attr),
+        **counts,
+    }
+    return {
+        "metadata": metadata,
+        "payload": {
+            "hop_edge_index_by_level": {
+                int(level): getattr(prepared, f"hop_edge_index_{level}").detach().cpu().clone()
+                for level in hop_levels
+            },
+            "cc_features": prepared.ccfeat.detach().cpu().clone() if hasattr(prepared, "ccfeat") else torch.empty((int(data.num_nodes), 0), dtype=torch.float),
+        },
+    }
+
+
+def cc_feature_channels_for_v3_spec(spec: MolHIVStructuralPreprocessingSpec) -> list[str]:
+    if not spec.cc_enabled:
+        return []
+    if spec.cc_channels == ("binary",):
+        return [f"binary_len_{length}" for length in spec.cc_length_bins]
+    return [f"binary_len_{length}" for length in spec.cc_length_bins] + [f"log1p_count_len_{length}" for length in spec.cc_length_bins]
+
+
+def apply_v3_artifact(data: Data, artifact: dict[str, Any]) -> tuple[Data, dict[str, Any]]:
+    metadata = artifact["metadata"]
+    payload = artifact["payload"]
+    out = data.clone()
+    out.graph_id = int(metadata["graph_index"])
+    out.ccfeat = payload.get("cc_features", torch.empty((int(out.num_nodes), 0), dtype=torch.float)).clone()
+    for level, edge_index in payload.get("hop_edge_index_by_level", {}).items():
+        setattr(out, f"hop_edge_index_{int(level)}", edge_index.clone())
+    return out, {
+        "num_chordless_cycles": int(metadata.get("num_cycles", 0)),
+        "num_cp_support_edges": int(metadata.get("num_path_support_edges_consumed", 0)),
+        "num_cc_support_edges": int(metadata.get("num_cc_memberships", 0)),
+        "num_path_support_edges_built": int(metadata.get("num_path_support_edges_built", 0)),
+        "num_path_support_edges_consumed": int(metadata.get("num_path_support_edges_consumed", 0)),
+        "num_original_directed_edges": int(metadata.get("num_original_directed_edges", 0)),
+        "hop_levels_present": list(metadata.get("hop_levels_present", [])),
+        "edge_index_preserved": True,
+        "edge_attr_preserved": True,
+        "source_graph_digest_validation": "ok",
+    }
+
+
+def validate_v3_artifact(path: Path, data: Data, spec: MolHIVStructuralPreprocessingSpec, config_hash: str) -> tuple[dict[str, Any] | None, str]:
+    if not path.exists():
+        return None, "missing_artifact"
+    if path.stat().st_size == 0:
+        return None, "zero_byte_artifact"
+    try:
+        artifact = torch.load(path, map_location="cpu", weights_only=False)
+    except Exception:
+        return None, "corrupt_artifact"
+    if not isinstance(artifact, dict) or "metadata" not in artifact or "payload" not in artifact:
+        return None, "invalid_artifact_shape"
+    metadata = artifact["metadata"]
+    checks = {
+        "artifact_schema_version": spec.artifact_format_version,
+        "cache_schema_version": spec.cache_schema_version,
+        "preprocessing_version": spec.preprocessing_version,
+        "preprocessing_id": spec.preprocessing_id,
+        "config_hash": config_hash,
+        "source_graph_digest": source_graph_digest(data),
+        "original_edge_digest": tensor_digest(data.edge_index),
+        "original_edge_attr_digest": tensor_digest(data.edge_attr if getattr(data, "edge_attr", None) is not None else None),
+    }
+    for key, expected in checks.items():
+        if metadata.get(key) != expected:
+            return None, f"metadata_mismatch:{key}"
+    if int(metadata.get("graph_index", -1)) != int(getattr(data, "graph_id", metadata.get("graph_index", -1))):
+        return None, "graph_id_mismatch"
+    if metadata.get("cc_length_bins") != list(spec.cc_length_bins):
+        return None, "metadata_mismatch:cc_length_bins"
+    if metadata.get("cc_feature_channels") != cc_feature_channels_for_v3_spec(spec):
+        return None, "metadata_mismatch:cc_feature_channels"
+    expected_hops = list(range(int(spec.path_hop_start), int(spec.path_hop_end) + 1)) if spec.path_enabled else []
+    if metadata.get("hop_levels_present") != expected_hops:
+        return None, "metadata_mismatch:hop_levels_present"
+    payload = artifact["payload"]
+    if sorted(int(level) for level in payload.get("hop_edge_index_by_level", {})) != expected_hops:
+        return None, "metadata_mismatch:hop_edge_index_by_level"
+    if "cc_features" not in payload:
+        return None, "missing_payload_tensor"
+    return artifact, "ok"
+
+
+def validate_v3_artifacts_for_build(
+    *,
+    config_root: Path,
+    spec: MolHIVStructuralPreprocessingSpec,
+    config_hash: str,
+    dataset: Any,
+    indices: list[int],
+) -> tuple[bool, Counter, dict[str, Any]]:
+    stats = Counter()
+    totals = Counter()
+    expected = set(int(idx) for idx in indices)
+    artifact_dir = config_root / "artifacts"
+    files = list(artifact_dir.glob("graph_*.pt")) if artifact_dir.exists() else []
+    seen = set()
+    for path in files:
+        try:
+            graph_id = int(path.stem.split("_")[1])
+        except Exception:
+            stats["extra_graph_count"] += 1
+            continue
+        if graph_id in seen:
+            stats["duplicate_graph_count"] += 1
+        seen.add(graph_id)
+        if graph_id not in expected:
+            stats["extra_graph_count"] += 1
+    stats["missing_graph_count"] = len(expected - seen)
+    stats["artifact_count"] = len(files)
+    stats["source_graph_digest_validation"] = "ok"
+    for graph_id in sorted(expected):
+        path = v3_artifact_path(config_root, graph_id)
+        raw = dataset[graph_id]
+        raw.graph_id = int(graph_id)
+        artifact, reason = validate_v3_artifact(path, raw, spec, config_hash)
+        if reason != "ok" or artifact is None:
+            if reason == "missing_artifact":
+                stats["missing_graph_count"] += 1
+            elif reason == "zero_byte_artifact":
+                stats["zero_byte_count"] += 1
+            elif reason == "corrupt_artifact":
+                stats["corrupt_count"] += 1
+            elif "mismatch" in reason:
+                stats["metadata_mismatch_count"] += 1
+                if reason == "metadata_mismatch:source_graph_digest":
+                    stats["source_graph_digest_validation"] = "failed"
+            else:
+                stats["invalid_artifact_count"] += 1
+            stats["error"] = stats.get("error", reason)
+            continue
+        metadata = artifact["metadata"]
+        for key in (
+            "num_original_directed_edges",
+            "num_path_support_edges_built",
+            "num_path_support_edges_consumed",
+            "num_cycles",
+            "num_cc_memberships",
+        ):
+            totals[key] += int(metadata.get(key, 0))
+    complete = (
+        stats["artifact_count"] == len(expected)
+        and stats["missing_graph_count"] == 0
+        and stats["extra_graph_count"] == 0
+        and stats["duplicate_graph_count"] == 0
+        and stats["zero_byte_count"] == 0
+        and stats["corrupt_count"] == 0
+        and stats["metadata_mismatch_count"] == 0
+        and stats["invalid_artifact_count"] == 0
+    )
+    return bool(complete), totals, dict(stats)
+
+
+def build_v3_manifest_payload(
+    *,
+    spec: MolHIVStructuralPreprocessingSpec,
+    config_hash: str,
+    cache_scope: str,
+    graph_indices: list[int],
+    totals: Counter,
+    producer_variant: str,
+    producer_contract: MolHIVVariantContract,
+    build_status: str,
+    cache_complete: bool,
+    validation_status: str,
+    validation_stats: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    validation_stats = validation_stats or {}
+    hop_levels = list(range(int(spec.path_hop_start), int(spec.path_hop_end) + 1)) if spec.path_enabled else []
+    return {
+        "cache_schema_version": spec.cache_schema_version,
+        "preprocessing_version": spec.preprocessing_version,
+        "artifact_schema_version": spec.artifact_format_version,
+        "preprocessing_id": spec.preprocessing_id,
+        "config_hash": config_hash,
+        "canonical_config_json": spec.canonical_json(),
+        "dataset": spec.dataset,
+        "dataset_release": spec.dataset_release,
+        "dataset_num_graphs": spec.dataset_num_graphs,
+        "source_graph_digest_version": spec.source_graph_digest_version,
+        "cache_scope": cache_scope,
+        "requested_graph_count": len(graph_indices),
+        "artifact_count": int(totals.get("artifact_count", 0)),
+        "graph_indices": [int(idx) for idx in graph_indices],
+        "graph_indices_digest": graph_indices_digest(graph_indices),
+        "path_enabled": spec.path_enabled,
+        "path_support_semantics": spec.path_support_semantics,
+        "path_backend": spec.path_backend,
+        "path_hop_start": spec.path_hop_start,
+        "path_hop_end": spec.path_hop_end,
+        "hop_levels_present": hop_levels,
+        "cc_enabled": spec.cc_enabled,
+        "cycle_backend": spec.cycle_backend,
+        "cc_encoding": spec.cc_encoding,
+        "cc_length_bins": list(spec.cc_length_bins),
+        "cc_channels": list(spec.cc_channels),
+        "cc_value_transform": spec.cc_value_transform,
+        "num_original_directed_edges": int(totals.get("num_original_directed_edges", 0)),
+        "num_path_support_edges_built": int(totals.get("num_path_support_edges_built", 0)),
+        "num_path_support_edges_consumed": int(totals.get("num_path_support_edges_consumed", 0)),
+        "num_cycles": int(totals.get("num_cycles", 0)),
+        "num_cc_memberships": int(totals.get("num_cc_memberships", 0)),
+        "producer_variant": producer_variant,
+        "producer_contract_implementation_id": producer_contract.implementation_id,
+        "producer_contract_implementation_version": producer_contract.implementation_version,
+        "created_git_commit": git_commit(),
+        "created_git_tree": git_tree_hash(),
+        "created_worktree_dirty": git_worktree_dirty(),
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "build_status": build_status,
+        "cache_complete": bool(cache_complete),
+        "validation_status": validation_status,
+        "validated_at": datetime.now().isoformat(timespec="seconds") if validation_status else "",
+        "metadata_mismatch_count": int(validation_stats.get("metadata_mismatch_count", 0)),
+        "corrupt_count": int(validation_stats.get("corrupt_count", 0)),
+        "zero_byte_count": int(validation_stats.get("zero_byte_count", 0)),
+        "missing_graph_count": int(validation_stats.get("missing_graph_count", 0)),
+        "extra_graph_count": int(validation_stats.get("extra_graph_count", 0)),
+        "duplicate_graph_count": int(validation_stats.get("duplicate_graph_count", 0)),
+        "source_graph_digest_validation": validation_stats.get("source_graph_digest_validation", ""),
+    }
+
+
+def _v3_manifest_expected_pairs(
+    spec: MolHIVStructuralPreprocessingSpec,
+    config_hash: str,
+    cache_scope: str,
+    graph_indices: list[int],
+) -> dict[str, Any]:
+    return {
+        "cache_schema_version": spec.cache_schema_version,
+        "preprocessing_version": spec.preprocessing_version,
+        "artifact_schema_version": spec.artifact_format_version,
+        "preprocessing_id": spec.preprocessing_id,
+        "config_hash": config_hash,
+        "canonical_config_json": spec.canonical_json(),
+        "dataset": spec.dataset,
+        "dataset_release": spec.dataset_release,
+        "dataset_num_graphs": spec.dataset_num_graphs,
+        "cache_scope": cache_scope,
+        "requested_graph_count": len(graph_indices),
+        "graph_indices": [int(idx) for idx in graph_indices],
+        "graph_indices_digest": graph_indices_digest(graph_indices),
+    }
+
+
+def validate_v3_cache(
+    *,
+    config_root: Path,
+    spec: MolHIVStructuralPreprocessingSpec,
+    config_hash: str,
+    dataset: Any | None,
+    indices: list[int],
+    cache_scope: str,
+    require_full_scope: bool = False,
+    write_validation: bool = False,
+) -> dict[str, Any]:
+    start = time.perf_counter()
+    manifest, status = load_manifest(v3_manifest_path(config_root))
+    stats = Counter()
+    stats["cache_schema_version"] = spec.cache_schema_version
+    stats["preprocessing_version"] = spec.preprocessing_version
+    stats["preprocessing_id"] = spec.preprocessing_id
+    stats["structural_config_hash"] = config_hash
+    stats["cache_manifest_path"] = str(v3_manifest_path(config_root))
+    stats["cache_scope"] = cache_scope
+    stats["graph_indices_digest"] = graph_indices_digest(indices)
+    stats["cache_validation_status"] = "invalid"
+    stats["source_graph_digest_validation"] = "failed"
+    if require_full_scope and cache_scope != "full_dataset":
+        stats["error"] = "wrong_scope:bounded_smoke_cannot_satisfy_full_dataset"
+        stats["cache_complete"] = False
+        stats["cache_state"] = "invalid"
+        return dict(stats)
+    if status != "ok" or manifest is None:
+        stats["error"] = status
+        stats["cache_complete"] = False
+        stats["cache_state"] = "invalid"
+        return dict(stats)
+    expected = _v3_manifest_expected_pairs(spec, config_hash, cache_scope, indices)
+    for key, value in expected.items():
+        if manifest.get(key) != value:
+            stats["metadata_mismatch_count"] += 1
+            stats["error"] = f"manifest_mismatch:{key}"
+    if cache_scope == "full_dataset":
+        if len(indices) != spec.dataset_num_graphs or sorted(indices) != list(range(spec.dataset_num_graphs)):
+            stats["metadata_mismatch_count"] += 1
+            stats["error"] = stats.get("error", "full_scope_indices_mismatch")
+    elif cache_scope == "bounded_smoke":
+        if not indices:
+            stats["metadata_mismatch_count"] += 1
+            stats["error"] = stats.get("error", "empty_bounded_smoke_scope")
+    else:
+        stats["metadata_mismatch_count"] += 1
+        stats["error"] = stats.get("error", f"unknown_cache_scope:{cache_scope}")
+    if manifest.get("build_status") != "complete" or manifest.get("cache_complete") is not True:
+        stats["error"] = stats.get("error", "incomplete_manifest")
+    artifact_dir = config_root / "artifacts"
+    files = list(artifact_dir.glob("graph_*.pt")) if artifact_dir.exists() else []
+    ids = []
+    seen = set()
+    for path in files:
+        try:
+            graph_id = int(path.stem.split("_")[1])
+        except Exception:
+            stats["extra_graph_count"] += 1
+            continue
+        if graph_id in seen:
+            stats["duplicate_graph_count"] += 1
+        seen.add(graph_id)
+        ids.append(graph_id)
+    expected_ids = set(int(idx) for idx in indices)
+    stats["extra_graph_count"] += len(set(ids) - expected_ids)
+    stats["missing_graph_count"] = len(expected_ids - set(ids))
+    stats["artifact_count"] = len(files)
+    totals = Counter()
+    for graph_id in sorted(expected_ids):
+        path = v3_artifact_path(config_root, graph_id)
+        if not path.exists():
+            continue
+        if path.stat().st_size == 0:
+            stats["zero_byte_count"] += 1
+            continue
+        data = dataset[graph_id] if dataset is not None else None
+        if data is not None:
+            data.graph_id = int(graph_id)
+            artifact, reason = validate_v3_artifact(path, data, spec, config_hash)
+        else:
+            try:
+                artifact = torch.load(path, map_location="cpu", weights_only=False)
+                reason = "ok"
+            except Exception:
+                artifact = None
+                reason = "corrupt_artifact"
+        if reason != "ok" or artifact is None:
+            if reason == "corrupt_artifact":
+                stats["corrupt_count"] += 1
+            elif "mismatch" in reason:
+                stats["metadata_mismatch_count"] += 1
+                stats["error"] = stats.get("error", reason)
+            elif reason == "zero_byte_artifact":
+                stats["zero_byte_count"] += 1
+            else:
+                stats["invalid_artifact_count"] += 1
+                stats["error"] = stats.get("error", reason)
+            continue
+        metadata = artifact["metadata"]
+        for key in (
+            "num_original_directed_edges",
+            "num_path_support_edges_built",
+            "num_path_support_edges_consumed",
+            "num_cycles",
+            "num_cc_memberships",
+        ):
+            totals[key] += int(metadata.get(key, 0))
+    for key, value in totals.items():
+        stats[key] = value
+    complete = (
+        stats["metadata_mismatch_count"] == 0
+        and stats["corrupt_count"] == 0
+        and stats["zero_byte_count"] == 0
+        and stats["missing_graph_count"] == 0
+        and stats["extra_graph_count"] == 0
+        and stats["duplicate_graph_count"] == 0
+        and stats["invalid_artifact_count"] == 0
+        and int(manifest.get("artifact_count", -1)) == len(expected_ids)
+        and int(stats["artifact_count"]) == len(expected_ids)
+        and manifest.get("build_status") == "complete"
+        and manifest.get("cache_complete") is True
+    )
+    for key in ("num_original_directed_edges", "num_path_support_edges_built", "num_path_support_edges_consumed", "num_cycles", "num_cc_memberships"):
+        if int(manifest.get(key, 0)) != int(totals.get(key, 0)):
+            complete = False
+            stats["metadata_mismatch_count"] += 1
+            stats["error"] = stats.get("error", f"manifest_mismatch:{key}")
+    stats["cache_complete"] = bool(complete)
+    stats["build_status"] = "complete" if complete else "invalid"
+    stats["cache_state"] = "warm" if complete else "invalid"
+    stats["cache_validation_status"] = "valid" if complete else "invalid"
+    stats["validation_status"] = stats["cache_validation_status"]
+    stats["source_graph_digest_validation"] = "ok" if complete else "failed"
+    stats["cache_provenance_status"] = "v3_validated" if complete else "invalid"
+    stats["error"] = "" if complete else stats.get("error", "cache_validation_failed")
+    stats["validation_time_sec"] = time.perf_counter() - start
+    stats["created_git_commit"] = manifest.get("created_git_commit", "")
+    stats["created_git_tree"] = manifest.get("created_git_tree", "")
+    stats["validated_by_git_commit"] = git_commit()
+    stats["validated_by_git_tree"] = git_tree_hash()
+    if write_validation:
+        atomic_write_json(config_root / "validation.json", dict(stats))
+    return dict(stats)
+
+
+def load_v3_cache(
+    *,
+    dataset: Any,
+    indices: list[int],
+    spec: MolHIVStructuralPreprocessingSpec,
+    config_hash: str,
+    cache_root: str | Path,
+    cache_scope: str,
+    require_full_scope: bool = False,
+) -> tuple[list[Data], dict[str, Any]]:
+    config_root = v3_config_root(cache_root, spec, config_hash)
+    validation = validate_v3_cache(
+        config_root=config_root,
+        spec=spec,
+        config_hash=config_hash,
+        dataset=dataset,
+        indices=indices,
+        cache_scope=cache_scope,
+        require_full_scope=require_full_scope,
+        write_validation=False,
+    )
+    if not validation.get("cache_complete"):
+        raise RuntimeError(f"V3 cache validation failed for {spec.preprocessing_id}: {validation.get('error')}")
+    rows = []
+    stats = Counter()
+    load_start = time.perf_counter()
+    for idx in indices:
+        raw = dataset[idx]
+        raw.graph_id = int(idx)
+        artifact, reason = validate_v3_artifact(v3_artifact_path(config_root, idx), raw, spec, config_hash)
+        if reason != "ok" or artifact is None:
+            raise RuntimeError(f"V3 artifact validation failed for graph {idx}: {reason}")
+        prepared, meta = apply_v3_artifact(raw, artifact)
+        rows.append(prepared)
+        for key in ("num_chordless_cycles", "num_cp_support_edges", "num_cc_support_edges", "num_path_support_edges_built", "num_path_support_edges_consumed", "num_original_directed_edges"):
+            stats[key] += int(meta.get(key, 0))
+    validation.update(stats)
+    validation["cache_hit"] = len(indices)
+    validation["cache_miss"] = 0
+    validation["cold_preprocess_time_sec"] = 0.0
+    validation["warm_artifact_load_time_sec"] = time.perf_counter() - load_start
+    validation["edge_index_preserved"] = True
+    validation["edge_attr_preserved"] = True
+    validation["hop_levels_present"] = "|".join(str(level) for level in (range(int(spec.path_hop_start), int(spec.path_hop_end) + 1) if spec.path_enabled else []))
+    validation["path_hop_end"] = spec.path_hop_end if spec.path_hop_end is not None else ""
+    return rows, validation
+
+
+def build_v3_cache(
+    *,
+    dataset: Any,
+    indices: list[int],
+    spec: MolHIVStructuralPreprocessingSpec,
+    config_hash: str,
+    cache_root: str | Path,
+    cache_scope: str,
+    producer_variant: str,
+    producer_contract: MolHIVVariantContract,
+    path_radius: int,
+    cycle_radius: int,
+    lock_timeout_sec: float = 0.0,
+) -> dict[str, Any]:
+    config_root = v3_config_root(cache_root, spec, config_hash)
+    config_root.mkdir(parents=True, exist_ok=True)
+    lock_path = config_root / "build.lock"
+    lock_handle = lock_path.open("w", encoding="utf-8")
+    lock_start = time.perf_counter()
+    while True:
+        try:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.perf_counter() - lock_start >= lock_timeout_sec:
+                raise RuntimeError(f"V3 cache build lock is held for {config_root}")
+            time.sleep(0.1)
+    started_at = datetime.now().isoformat(timespec="seconds")
+    try:
+        artifact_dir = config_root / "artifacts"
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(
+            config_root / "build_state.json",
+            _v3_build_state_payload(
+                status="building",
+                spec=spec,
+                config_hash=config_hash,
+                cache_scope=cache_scope,
+                expected_artifact_count=len(indices),
+                started_at=started_at,
+            ),
+        )
+        totals = Counter()
+        written = 0
+        for idx in indices:
+            raw = dataset[idx]
+            raw.graph_id = int(idx)
+            prepared, meta = prepare_graph(raw, graph_id=idx, variant=producer_variant, path_radius=path_radius, cycle_radius=cycle_radius, contract=producer_contract)
+            artifact = v3_artifact_payload(raw, prepared, meta, spec, config_hash, idx)
+            atomic_torch_save(v3_artifact_path(config_root, idx), artifact)
+            counts = artifact["metadata"]
+            totals["artifact_count"] += 1
+            for key in ("num_original_directed_edges", "num_path_support_edges_built", "num_path_support_edges_consumed", "num_cycles", "num_cc_memberships"):
+                totals[key] += int(counts.get(key, 0))
+            written += 1
+            atomic_write_json(
+                config_root / "build_state.json",
+                _v3_build_state_payload(
+                    status="building",
+                    spec=spec,
+                    config_hash=config_hash,
+                    cache_scope=cache_scope,
+                    expected_artifact_count=len(indices),
+                    written_artifact_count=written,
+                    started_at=started_at,
+                ),
+            )
+        build_valid, validated_totals, validation_stats = validate_v3_artifacts_for_build(
+            config_root=config_root,
+            spec=spec,
+            config_hash=config_hash,
+            dataset=dataset,
+            indices=indices,
+        )
+        if not build_valid:
+            atomic_write_json(
+                config_root / "build_state.json",
+                _v3_build_state_payload(
+                    status="failed",
+                    spec=spec,
+                    config_hash=config_hash,
+                    cache_scope=cache_scope,
+                    expected_artifact_count=len(indices),
+                    written_artifact_count=written,
+                    error=validation_stats.get("error", "validation_failed"),
+                    started_at=started_at,
+                ),
+            )
+            raise RuntimeError(f"V3 cache validation failed after build: {validation_stats.get('error', 'validation_failed')}")
+        for key in validated_totals:
+            totals[key] = validated_totals[key]
+        atomic_write_json(
+            v3_manifest_path(config_root),
+            build_v3_manifest_payload(
+                spec=spec,
+                config_hash=config_hash,
+                cache_scope=cache_scope,
+                graph_indices=indices,
+                totals=totals,
+                producer_variant=producer_variant,
+                producer_contract=producer_contract,
+                build_status="complete",
+                cache_complete=True,
+                validation_status="valid",
+                validation_stats={
+                    **validation_stats,
+                    "source_graph_digest_validation": "ok",
+                },
+            ),
+        )
+        validation = validate_v3_cache(
+            config_root=config_root,
+            spec=spec,
+            config_hash=config_hash,
+            dataset=dataset,
+            indices=indices,
+            cache_scope=cache_scope,
+            write_validation=True,
+        )
+        if not validation.get("cache_complete"):
+            raise RuntimeError(f"V3 cache validation failed after manifest publication: {validation.get('error')}")
+        atomic_write_json(
+            config_root / "build_state.json",
+            _v3_build_state_payload(
+                status="complete",
+                spec=spec,
+                config_hash=config_hash,
+                cache_scope=cache_scope,
+                expected_artifact_count=len(indices),
+                written_artifact_count=written,
+                started_at=started_at,
+            ),
+        )
+        validation["cache_root"] = str(config_root)
+        return validation
+    except Exception as exc:
+        atomic_write_json(
+            config_root / "build_state.json",
+            _v3_build_state_payload(
+                status="failed",
+                spec=spec,
+                config_hash=config_hash,
+                cache_scope=cache_scope,
+                expected_artifact_count=len(indices),
+                error=str(exc),
+                started_at=started_at,
+            ),
+        )
+        raise
+    finally:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+        lock_handle.close()
 
 def v2_config_root(cache_root: str | Path, config: dict[str, Any], config_hash: str) -> Path:
     return (
@@ -1380,6 +2238,11 @@ def prepare_dataset(
     force_rebuild_cache: bool = False,
     validate_cache_only: bool = False,
     strict_graph_count: bool = False,
+    precompute_cache_only: bool = False,
+    require_complete_cache: bool = False,
+    allow_bounded_cache_build: bool = False,
+    cache_scope: str = "full_dataset",
+    cache_limit_graphs: int | None = None,
 ) -> tuple[list[Data], dict]:
     if not variant_uses_structural_cache(variant):
         if validate_cache_only:
@@ -1422,7 +2285,109 @@ def prepare_dataset(
         meta_out["cache_manifest_path"] = ""
         meta_out["source_graph_digest_validation"] = ""
         meta_out["cache_provenance_status"] = "not_applicable"
+        meta_out["cache_validation_status"] = "not_applicable"
+        meta_out["preprocessing_id"] = ""
+        meta_out["cache_scope"] = ""
         return rows, meta_out
+
+    contract = require_molhiv_contract(variant)
+    spec = v3_structural_preprocessing_spec(
+        variant=variant,
+        path_radius_K=path_radius,
+        cycle_radius_R=cycle_radius,
+    )
+    if spec is not None:
+        config_hash = v3_config_hash(spec)
+        config_root = v3_config_root(cache_dir, spec, config_hash)
+        if cache_schema_version not in {CEM_CACHE_SCHEMA_VERSION, CEM_CACHE_SCHEMA_VERSION_V3}:
+            raise RuntimeError(f"V3 MolHIV cache request cannot use schema version {cache_schema_version}")
+        if cache_scope not in {"full_dataset", "bounded_smoke"}:
+            raise RuntimeError(f"Unknown V3 cache_scope={cache_scope!r}")
+        normal_v3_training = not validate_cache_only and not precompute_cache_only
+        if normal_v3_training and cache_scope == "full_dataset" and not require_complete_cache:
+            raise RuntimeError("full-dataset structural training requires an explicitly prebuilt and validated cache")
+        if normal_v3_training and cache_scope == "bounded_smoke":
+            raise RuntimeError("bounded smoke V3 cache training is not enabled in this task")
+        if cache_scope == "full_dataset":
+            expected_indices = list(range(spec.dataset_num_graphs))
+            if sorted(int(idx) for idx in indices) != expected_indices:
+                raise RuntimeError("full_dataset V3 cache scope requires all official MolHIV graph indices")
+        if cache_scope == "bounded_smoke":
+            if cache_limit_graphs is None:
+                raise RuntimeError("bounded_smoke V3 cache requires --cache_limit_graphs")
+            if int(cache_limit_graphs) > V3_BOUNDED_SMOKE_MAX_GRAPHS:
+                raise RuntimeError(
+                    f"bounded_smoke V3 cache limit {cache_limit_graphs} exceeds max {V3_BOUNDED_SMOKE_MAX_GRAPHS}"
+                )
+            if len(indices) > int(cache_limit_graphs):
+                raise RuntimeError("bounded_smoke V3 cache selected more graphs than --cache_limit_graphs")
+        if validate_cache_only:
+            validation = validate_v3_cache(
+                config_root=config_root,
+                spec=spec,
+                config_hash=config_hash,
+                dataset=dataset,
+                indices=indices,
+                cache_scope=cache_scope,
+                require_full_scope=cache_scope == "full_dataset",
+                write_validation=False,
+            )
+            if not validation.get("cache_complete"):
+                raise RuntimeError(f"V3 cache validation failed for {variant}: {validation.get('error')}")
+            validation.update({
+                "cache_hit": int(validation.get("artifact_count", len(indices))),
+                "cache_miss": 0,
+                "cold_preprocess_time_sec": 0.0,
+                "warm_artifact_load_time_sec": 0.0,
+                "edge_index_preserved": True,
+                "edge_attr_preserved": True,
+                "hop_levels_present": "|".join(str(level) for level in v3_expected_hop_levels(spec)),
+                "path_hop_start": spec.path_hop_start if spec.path_hop_start is not None else "",
+                "path_hop_end": spec.path_hop_end if spec.path_hop_end is not None else "",
+            })
+            return [], validation
+        if precompute_cache_only:
+            if cache_scope == "full_dataset":
+                raise RuntimeError("full_dataset V3 cache precompute is not enabled in this task")
+            if cache_scope != "bounded_smoke" or not allow_bounded_cache_build or cache_limit_graphs is None:
+                raise RuntimeError(
+                    "bounded smoke V3 cache build requires --cache_scope bounded_smoke, "
+                    "--allow_bounded_cache_build, and --cache_limit_graphs"
+                )
+            validation = build_v3_cache(
+                dataset=dataset,
+                indices=indices,
+                spec=spec,
+                config_hash=config_hash,
+                cache_root=cache_dir,
+                cache_scope=cache_scope,
+                producer_variant=variant,
+                producer_contract=contract,
+                path_radius=path_radius,
+                cycle_radius=cycle_radius,
+            )
+            validation.update({
+                "cache_hit": 0,
+                "cache_miss": len(indices),
+                "cold_preprocess_time_sec": validation.get("preprocess_time_sec", 0.0),
+                "warm_artifact_load_time_sec": 0.0,
+                "edge_index_preserved": True,
+                "edge_attr_preserved": True,
+                "hop_levels_present": "|".join(str(level) for level in v3_expected_hop_levels(spec)),
+                "path_hop_start": spec.path_hop_start if spec.path_hop_start is not None else "",
+                "path_hop_end": spec.path_hop_end if spec.path_hop_end is not None else "",
+            })
+            return [], validation
+        rows, meta = load_v3_cache(
+            dataset=dataset,
+            indices=indices,
+            spec=spec,
+            config_hash=config_hash,
+            cache_root=cache_dir,
+            cache_scope=cache_scope,
+            require_full_scope=True,
+        )
+        return rows, meta
 
     config = canonical_structural_cache_config(
         dataset=DATASET_NAME,
@@ -1864,6 +2829,11 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
         force_rebuild_cache=args.force_rebuild_cache,
         validate_cache_only=False,
         strict_graph_count=bool(args.limit_graphs is None and variant_uses_structural_cache(args.variant)),
+        precompute_cache_only=False,
+        require_complete_cache=getattr(args, "require_complete_cache", False),
+        allow_bounded_cache_build=False,
+        cache_scope=getattr(args, "cache_scope", "full_dataset"),
+        cache_limit_graphs=getattr(args, "cache_limit_graphs", None),
     )
     preprocess_wall_elapsed = time.perf_counter() - run_wall_start
     data_by_id = {int(data.graph_id): data for data in prepared}
@@ -2096,12 +3066,23 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "warm_artifact_load_time_sec": f"{prep_meta.get('warm_artifact_load_time_sec', 0.0):.6f}",
             "cache_schema_version": prep_meta.get("cache_schema_version", ""),
             "preprocessing_version": prep_meta.get("preprocessing_version", ""),
+            "preprocessing_id": prep_meta.get("preprocessing_id", ""),
             "structural_config_hash": prep_meta.get("structural_config_hash", ""),
             "cache_manifest_path": prep_meta.get("cache_manifest_path", ""),
+            "cache_scope": prep_meta.get("cache_scope", ""),
+            "hop_levels_present": prep_meta.get("hop_levels_present", ""),
+            "path_hop_end": prep_meta.get("path_hop_end", ""),
+            "num_path_support_edges_built": prep_meta.get("num_path_support_edges_built", ""),
+            "num_path_support_edges_consumed": prep_meta.get("num_path_support_edges_consumed", ""),
             "source_graph_digest_validation": prep_meta.get("source_graph_digest_validation", ""),
             "cache_provenance_status": effective_cache_status,
+            "cache_validation_status": prep_meta.get("cache_validation_status", ""),
             "cache_created_git_commit": cache_fields["cache_created_git_commit"],
             "cache_validated_by_git_commit": cache_fields["cache_validated_by_git_commit"],
+            "created_git_commit": prep_meta.get("created_git_commit", ""),
+            "created_git_tree": prep_meta.get("created_git_tree", ""),
+            "validated_by_git_commit": prep_meta.get("validated_by_git_commit", ""),
+            "validated_by_git_tree": prep_meta.get("validated_by_git_tree", ""),
             "provenance_warning": cache_fields["provenance_warning"],
             "peak_gpu_mem_mb": f"{peak_gpu_mem_mb(device):.3f}",
             "peak_cpu_mem_mb": "",
@@ -2319,8 +3300,85 @@ def run_precompute_cache_only(args: argparse.Namespace) -> Path:
         raise ValueError(f"--precompute_cache_only is only valid for structural variants; got {args.variant}")
     build_start = time.perf_counter()
     dataset, split, _ = load_dataset(args.data_root, with_evaluator=False)
-    selected = split_indices(split, args.limit_graphs)
+    cache_limit = getattr(args, "cache_limit_graphs", None)
+    graph_limit = cache_limit if cache_limit is not None else args.limit_graphs
+    selected = split_indices(split, graph_limit)
     indices = sorted(set(int(i) for key in selected for i in selected[key].tolist()))
+    spec = v3_structural_preprocessing_spec(
+        variant=args.variant,
+        path_radius_K=args.path_radius,
+        cycle_radius_R=args.cycle_radius,
+    )
+    if spec is not None:
+        cache_scope = getattr(args, "cache_scope", "full_dataset")
+        allow_bounded = getattr(args, "allow_bounded_cache_build", False)
+        if cache_scope == "bounded_smoke" and cache_limit is None:
+            raise RuntimeError("--cache_limit_graphs is required for bounded_smoke V3 cache operations")
+        _, meta = prepare_dataset(
+            dataset,
+            indices,
+            variant=args.variant,
+            path_radius=args.path_radius,
+            cycle_radius=args.cycle_radius,
+            cache_dir=args.cache_dir,
+            smoke=False,
+            cache_schema_version=CEM_CACHE_SCHEMA_VERSION_V3,
+            force_rebuild_cache=False,
+            validate_cache_only=args.validate_cache_only,
+            strict_graph_count=False,
+            precompute_cache_only=not args.validate_cache_only,
+            require_complete_cache=False,
+            allow_bounded_cache_build=allow_bounded,
+            cache_scope=cache_scope,
+            cache_limit_graphs=cache_limit,
+        )
+        config_hash = v3_config_hash(spec)
+        cache_path = v3_config_root(args.cache_dir, spec, config_hash)
+        cache_files = len(list((cache_path / "artifacts").glob("graph_*.pt")))
+        build_elapsed = time.perf_counter() - build_start
+        if args.validate_cache_only:
+            return Path(meta.get("cache_manifest_path", v3_manifest_path(cache_path)))
+        report = [{
+            "dataset": DATASET_NAME,
+            "variant": args.variant,
+            "path_radius_K": args.path_radius,
+            "cycle_radius_R": args.cycle_radius,
+            "num_graphs": len(indices),
+            "expected_cache_files": len(indices),
+            "cache_files": cache_files,
+            "cache_complete": bool(meta.get("cache_complete", cache_files == len(indices))),
+            "cache_size_mb": f"{cache_size_mb(cache_path):.3f}",
+            "cache_state": meta.get("cache_state", ""),
+            "cache_hit": meta.get("cache_hit", 0),
+            "cache_miss": meta.get("cache_miss", 0),
+            "cold_preprocess_time_sec": f"{meta.get('cold_preprocess_time_sec', 0.0):.6f}",
+            "warm_artifact_load_time_sec": f"{meta.get('warm_artifact_load_time_sec', 0.0):.6f}",
+            "edge_index_preserved": meta.get("edge_index_preserved", False),
+            "edge_attr_preserved": meta.get("edge_attr_preserved", False),
+            "cache_schema_version": meta.get("cache_schema_version", CEM_CACHE_SCHEMA_VERSION_V3),
+            "preprocessing_version": meta.get("preprocessing_version", PREPROCESSING_VERSION_V3),
+            "preprocessing_id": meta.get("preprocessing_id", spec.preprocessing_id),
+            "structural_config_hash": meta.get("structural_config_hash", config_hash),
+            "cache_manifest_path": meta.get("cache_manifest_path", str(v3_manifest_path(cache_path))),
+            "cache_scope": meta.get("cache_scope", cache_scope),
+            "hop_levels_present": meta.get("hop_levels_present", ""),
+            "num_path_support_edges_built": meta.get("num_path_support_edges_built", 0),
+            "num_path_support_edges_consumed": meta.get("num_path_support_edges_consumed", 0),
+            "source_graph_digest_validation": meta.get("source_graph_digest_validation", ""),
+            "cache_provenance_status": meta.get("cache_provenance_status", ""),
+            "cache_validation_status": meta.get("cache_validation_status", ""),
+            "build_time_sec": f"{build_elapsed:.6f}",
+            "validation_time_sec": f"{meta.get('validation_time_sec', 0.0):.6f}",
+            "num_chordless_cycles": meta.get("num_chordless_cycles", meta.get("num_cycles", 0)),
+            "num_cp_support_edges": meta.get("num_cp_support_edges", meta.get("num_path_support_edges_consumed", 0)),
+            "num_cc_support_edges": meta.get("num_cc_support_edges", meta.get("num_cc_memberships", 0)),
+            "created_git_commit": meta.get("created_git_commit", git_commit()),
+            "run_status": "ok" if meta.get("cache_complete", cache_files == len(indices)) else "incomplete",
+            "error": "" if meta.get("cache_complete", cache_files == len(indices)) else "cache_file_count_mismatch",
+        }]
+        out = Path(args.save_dir) / "molhiv_cache_precompute_v3_report.csv"
+        merge_csv_by_key(out, CACHE_PRECOMPUTE_FIELDS, report, ("dataset", "variant", "path_radius_K", "cycle_radius_R"))
+        return out
     _, meta = prepare_dataset(
         dataset,
         indices,
@@ -2333,6 +3391,7 @@ def run_precompute_cache_only(args: argparse.Namespace) -> Path:
         force_rebuild_cache=args.force_rebuild_cache,
         validate_cache_only=args.validate_cache_only,
         strict_graph_count=bool(args.limit_graphs is None),
+        precompute_cache_only=True,
     )
     config = canonical_structural_cache_config(
         dataset=DATASET_NAME,
@@ -2487,6 +3546,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cache_schema_version", type=int, default=CEM_CACHE_SCHEMA_VERSION)
     parser.add_argument("--force_rebuild_cache", action="store_true")
     parser.add_argument("--validate_cache_only", action="store_true")
+    parser.add_argument("--require_complete_cache", action="store_true")
+    parser.add_argument("--allow_bounded_cache_build", action="store_true")
+    parser.add_argument("--cache_scope", choices=["full_dataset", "bounded_smoke"], default="full_dataset")
+    parser.add_argument("--cache_limit_graphs", type=int, default=None)
     parser.add_argument("--diagnose_splits", action="store_true")
     parser.add_argument("--diagnose_naive_limit", action="store_true")
     parser.add_argument("--smoke", action="store_true")
@@ -2522,8 +3585,10 @@ def main() -> int:
     if args.backbone != "GINE":
         raise NotImplementedError("Phase D MolHIV runner currently implements the GINE backbone only.")
     args.molhiv_contract = require_molhiv_contract(args.variant)
-    for path in (args.save_dir, args.log_dir, args.cache_dir, args.data_root):
+    for path in (args.save_dir, args.log_dir, args.data_root):
         Path(path).mkdir(parents=True, exist_ok=True)
+    if not args.validate_cache_only:
+        Path(args.cache_dir).mkdir(parents=True, exist_ok=True)
     log_path = Path(args.log_dir) / f"molhiv_{args.track}_{args.variant}.log"
     start = time.perf_counter()
     status = "ok"
@@ -2544,9 +3609,10 @@ def main() -> int:
             write_data_pilot(args)
             print(f"pilot_data_dir={args.save_dir}")
             return 0
-        if args.precompute_cache_only:
+        if args.precompute_cache_only or args.validate_cache_only:
             path = run_precompute_cache_only(args)
-            print(f"cache_precompute_report={path}")
+            label = "cache_validation_manifest" if args.validate_cache_only else "cache_precompute_report"
+            print(f"{label}={path}")
             return 0
         rows, summary, epoch_rows = run_training(args)
         runs_path, summary_path = output_paths(args)

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import math
+import fcntl
 import subprocess
 import sys
 import tempfile
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -103,6 +105,321 @@ def test_v2_config_hash_changes_for_structural_identity_inputs():
     assert molhiv.structural_config_hash(base) != molhiv.structural_config_hash(_v2_config(version="molhiv_cem_v_next"))
 
 
+def test_v2_historical_constants_remain_available():
+    assert molhiv.CEM_CACHE_SCHEMA_VERSION_V2 == 2
+    assert molhiv.PREPROCESSING_VERSION_V2 == "molhiv_cem_v2"
+    assert molhiv.CEM_CACHE_SCHEMA_VERSION == molhiv.CEM_CACHE_SCHEMA_VERSION_V2
+    assert molhiv.PREPROCESSING_VERSION == molhiv.PREPROCESSING_VERSION_V2
+
+
+def test_corrected_and_reconstruction_contracts_resolve_to_v3_specs():
+    corrected = _v3_spec("corrected_full_cem_K3_R6", 3, 6)
+    reconstruction = _v3_spec("reconstruction_gine_cc_lenbin_R11", 3, 11)
+    assert corrected.cache_schema_version == 3
+    assert corrected.preprocessing_version == "molhiv_cem_v3_semantic_cache"
+    assert corrected.preprocessing_id == "bfs_exact_hops_2_3__cc_len3_6_binary_logcount"
+    assert corrected.path_hop_start == 2
+    assert corrected.path_hop_end == 3
+    assert reconstruction.preprocessing_id == "path_none__cc_len4_11_binary"
+    assert reconstruction.path_enabled is False
+    assert reconstruction.cc_length_bins == (4, 5, 6, 7, 8, 9, 10, 11)
+
+
+def test_corrected_aliases_share_v3_preprocessing_id_and_hash_without_alias_identity():
+    specs = [_v3_spec(variant, 3, 6) for variant in ("full_cem_no_dup1hop", "corrected_full_cem", "corrected_full_cem_K3_R6")]
+    assert {spec.preprocessing_id for spec in specs} == {"bfs_exact_hops_2_3__cc_len3_6_binary_logcount"}
+    assert len({molhiv.v3_config_hash(spec) for spec in specs}) == 1
+    canonical = specs[0].canonical_json()
+    assert "full_cem_no_dup1hop" not in canonical
+    assert "corrected_full_cem_K3_R6" not in canonical
+    assert "producer_variant" not in canonical
+
+
+def test_v3_hash_excludes_model_only_fields_and_includes_semantic_fields():
+    spec = _v3_spec("corrected_full_cem_K3_R6", 3, 6)
+    canonical = spec.canonical_json()
+    for excluded in ("hidden_dim", "dropout", "path_gate_init", "cc_gate_init", "LayerNorm", "backbone", "seed", "device"):
+        assert excluded not in canonical
+    assert len(molhiv.v3_config_hash(spec)) == 64
+    assert molhiv.v3_config_hash(spec) != molhiv.v3_config_hash(_v3_spec("corrected_full_cem_K3_R6", 4, 6))
+    assert molhiv.v3_config_hash(spec) != molhiv.v3_config_hash(replace(spec, path_hop_start=1))
+    assert molhiv.v3_config_hash(spec) != molhiv.v3_config_hash(replace(spec, cc_length_bins=(3, 4, 5)))
+    assert molhiv.v3_config_hash(spec) != molhiv.v3_config_hash(replace(spec, cc_channels=("binary",)))
+    assert molhiv.v3_config_hash(spec) != molhiv.v3_config_hash(_v3_spec("reconstruction_gine_cc_lenbin_R11", 3, 11))
+
+
+def test_v3_corrected_artifact_stores_only_consumed_hops_and_preserves_edges():
+    with _repo_tmpdir() as tmp:
+        spec, config_hash, config_root, validation = _build_tiny_v3_cache(Path(tmp), "corrected_full_cem_K3_R6", 3, 6, [0])
+        artifact = torch.load(molhiv.v3_artifact_path(config_root, 0), map_location="cpu", weights_only=False)
+        metadata = artifact["metadata"]
+        assert metadata["hop_levels_present"] == [2, 3]
+        assert 1 not in artifact["payload"]["hop_edge_index_by_level"]
+        assert sorted(artifact["payload"]["hop_edge_index_by_level"]) == [2, 3]
+        assert metadata["num_path_support_edges_built"] == metadata["num_path_support_edges_consumed"]
+        assert metadata["original_edge_digest"] == molhiv.tensor_digest(_mol_graph().edge_index)
+        assert metadata["original_edge_attr_digest"] == molhiv.tensor_digest(_mol_graph().edge_attr)
+        assert validation["cache_complete"] is True
+        assert validation["cache_schema_version"] == spec.cache_schema_version
+        assert validation["structural_config_hash"] == config_hash
+
+
+def test_v3_reconstruction_artifact_stores_no_path_hops():
+    with _repo_tmpdir() as tmp:
+        spec, _, config_root, validation = _build_tiny_v3_cache(Path(tmp), "reconstruction_gine_cc_lenbin_R11", 3, 11, [0])
+        artifact = torch.load(molhiv.v3_artifact_path(config_root, 0), map_location="cpu", weights_only=False)
+        assert spec.path_enabled is False
+        assert artifact["metadata"]["hop_levels_present"] == []
+        assert artifact["payload"]["hop_edge_index_by_level"] == {}
+        assert validation["num_path_support_edges_built"] == 0
+        assert validation["num_path_support_edges_consumed"] == 0
+
+
+def test_v3_manifest_records_scope_indices_and_producer_variant_only_as_provenance():
+    with _repo_tmpdir() as tmp:
+        spec, config_hash, config_root, _ = _build_tiny_v3_cache(Path(tmp) / "smoke_prepared_v3", "full_cem_no_dup1hop", 3, 6, [0, 1])
+        manifest = json_roundtrip(molhiv.load_manifest(molhiv.v3_manifest_path(config_root))[0])
+        assert manifest["cache_scope"] == "bounded_smoke"
+        assert manifest["graph_indices"] == [0, 1]
+        assert manifest["graph_indices_digest"] == molhiv.graph_indices_digest([0, 1])
+        assert manifest["cache_complete"] is True
+        assert manifest["producer_variant"] == "full_cem_no_dup1hop"
+        assert "full_cem_no_dup1hop" not in manifest["canonical_config_json"]
+        assert manifest["config_hash"] == config_hash
+        assert "prepared_v3" not in str(config_root.relative_to(Path(tmp) / "smoke_prepared_v3"))
+
+
+def test_v3_validation_rejects_v2_missing_wrong_scope_incomplete_hash_digest_and_corrupt_artifacts():
+    with _repo_tmpdir() as tmp:
+        root = Path(tmp)
+        data, _, _, v2_root, _ = _write_one_v2_artifact(root)
+        spec = _v3_spec("corrected_full_cem_K3_R6", 3, 6)
+        config_hash = molhiv.v3_config_hash(spec)
+        v2_as_v3 = molhiv.validate_v3_cache(
+            config_root=v2_root,
+            spec=spec,
+            config_hash=config_hash,
+            dataset=_TinyDataset(),
+            indices=[0],
+            cache_scope="bounded_smoke",
+        )
+        assert v2_as_v3["cache_complete"] is False
+        assert v2_as_v3["error"] in {"missing_manifest", "manifest_mismatch:cache_schema_version"}
+        _, _, config_root, _ = _build_tiny_v3_cache(root, "corrected_full_cem_K3_R6", 3, 6, [0])
+        wrong_scope = molhiv.validate_v3_cache(config_root=config_root, spec=spec, config_hash=config_hash, dataset=_TinyDataset(), indices=[0], cache_scope="bounded_smoke", require_full_scope=True)
+        assert wrong_scope["cache_complete"] is False
+        manifest, _ = molhiv.load_manifest(molhiv.v3_manifest_path(config_root))
+        manifest["cache_complete"] = False
+        molhiv.atomic_write_json(molhiv.v3_manifest_path(config_root), manifest)
+        incomplete = molhiv.validate_v3_cache(config_root=config_root, spec=spec, config_hash=config_hash, dataset=_TinyDataset(), indices=[0], cache_scope="bounded_smoke")
+        assert incomplete["cache_complete"] is False
+        manifest["cache_complete"] = True
+        manifest["config_hash"] = "wrong"
+        molhiv.atomic_write_json(molhiv.v3_manifest_path(config_root), manifest)
+        wrong_hash = molhiv.validate_v3_cache(config_root=config_root, spec=spec, config_hash=config_hash, dataset=_TinyDataset(), indices=[0], cache_scope="bounded_smoke")
+        assert wrong_hash["cache_complete"] is False
+        manifest["config_hash"] = config_hash
+        molhiv.atomic_write_json(molhiv.v3_manifest_path(config_root), manifest)
+        artifact_path = molhiv.v3_artifact_path(config_root, 0)
+        artifact = torch.load(artifact_path, map_location="cpu", weights_only=False)
+        artifact["metadata"]["source_graph_digest"] = molhiv.source_graph_digest(data.clone())
+        artifact["metadata"]["source_graph_digest"] = "wrong"
+        molhiv.atomic_torch_save(artifact_path, artifact)
+        wrong_digest = molhiv.validate_v3_cache(config_root=config_root, spec=spec, config_hash=config_hash, dataset=_TinyDataset(), indices=[0], cache_scope="bounded_smoke")
+        assert wrong_digest["cache_complete"] is False
+        artifact_path.write_bytes(b"not a torch artifact")
+        corrupt = molhiv.validate_v3_cache(config_root=config_root, spec=spec, config_hash=config_hash, dataset=_TinyDataset(), indices=[0], cache_scope="bounded_smoke")
+        assert corrupt["cache_complete"] is False
+        assert corrupt["corrupt_count"] == 1
+
+
+def test_v3_validate_cache_only_and_missing_cache_create_no_files():
+    with _repo_tmpdir() as tmp:
+        root = Path(tmp)
+        before = sorted(path.relative_to(root) for path in root.rglob("*"))
+        try:
+            molhiv.prepare_dataset(
+                _TinyDataset(),
+                [0],
+                variant="corrected_full_cem_K3_R6",
+                path_radius=3,
+                cycle_radius=6,
+                cache_dir=root,
+                validate_cache_only=True,
+                cache_scope="bounded_smoke",
+                cache_limit_graphs=1,
+            )
+        except RuntimeError as exc:
+            assert "V3 cache validation failed" in str(exc)
+        after = sorted(path.relative_to(root) for path in root.rglob("*"))
+        assert before == after
+
+
+def test_v3_bounded_smoke_build_requires_allow_and_limit_and_respects_artifact_count():
+    with _repo_tmpdir() as tmp:
+        root = Path(tmp)
+        for kwargs, message in (
+            ({"allow_bounded_cache_build": False, "cache_limit_graphs": 1}, "--allow_bounded_cache_build"),
+            ({"allow_bounded_cache_build": True, "cache_limit_graphs": 33}, "exceeds max"),
+        ):
+            try:
+                molhiv.prepare_dataset(
+                    _TinyDataset(),
+                    [0],
+                    variant="corrected_full_cem_K3_R6",
+                    path_radius=3,
+                    cycle_radius=6,
+                    cache_dir=root,
+                    precompute_cache_only=True,
+                    cache_scope="bounded_smoke",
+                    **kwargs,
+                )
+            except RuntimeError as exc:
+                assert message in str(exc)
+            else:
+                raise AssertionError("bounded smoke build should have failed")
+        _, meta = molhiv.prepare_dataset(
+            _TinyDataset(),
+            [0, 1],
+            variant="corrected_full_cem_K3_R6",
+            path_radius=3,
+            cycle_radius=6,
+            cache_dir=root,
+            precompute_cache_only=True,
+            allow_bounded_cache_build=True,
+            cache_scope="bounded_smoke",
+            cache_limit_graphs=2,
+        )
+        assert meta["cache_complete"] is True
+        assert meta["artifact_count"] == 2
+        assert len(list(Path(meta["cache_manifest_path"]).parent.joinpath("artifacts").glob("graph_*.pt"))) == 2
+
+
+def test_v3_failed_build_marks_failed_and_does_not_publish_manifest():
+    class FailingDataset:
+        def __getitem__(self, idx):
+            raise RuntimeError("fixture failure")
+
+    with _repo_tmpdir() as tmp:
+        root = Path(tmp)
+        spec = _v3_spec("corrected_full_cem_K3_R6", 3, 6)
+        config_hash = molhiv.v3_config_hash(spec)
+        config_root = molhiv.v3_config_root(root, spec, config_hash)
+        try:
+            molhiv.build_v3_cache(
+                dataset=FailingDataset(),
+                indices=[0],
+                spec=spec,
+                config_hash=config_hash,
+                cache_root=root,
+                cache_scope="bounded_smoke",
+                producer_variant="corrected_full_cem_K3_R6",
+                producer_contract=require_molhiv_contract("corrected_full_cem_K3_R6"),
+                path_radius=3,
+                cycle_radius=6,
+            )
+        except RuntimeError as exc:
+            assert "fixture failure" in str(exc)
+        else:
+            raise AssertionError("failing V3 build should fail")
+        build_state, status = molhiv.load_manifest(config_root / "build_state.json")
+        assert status == "ok"
+        assert build_state["status"] == "failed"
+        assert not molhiv.v3_manifest_path(config_root).exists()
+        validation = molhiv.validate_v3_cache(
+            config_root=config_root,
+            spec=spec,
+            config_hash=config_hash,
+            dataset=_TinyDataset(),
+            indices=[0],
+            cache_scope="bounded_smoke",
+        )
+        assert validation["cache_complete"] is False
+
+
+def test_v3_duplicate_builder_lock_is_rejected_without_indefinite_wait():
+    with _repo_tmpdir() as tmp:
+        root = Path(tmp)
+        spec = _v3_spec("corrected_full_cem_K3_R6", 3, 6)
+        config_hash = molhiv.v3_config_hash(spec)
+        config_root = molhiv.v3_config_root(root, spec, config_hash)
+        config_root.mkdir(parents=True, exist_ok=True)
+        lock_path = config_root / "build.lock"
+        handle = lock_path.open("w", encoding="utf-8")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                molhiv.build_v3_cache(
+                    dataset=_TinyDataset(),
+                    indices=[0],
+                    spec=spec,
+                    config_hash=config_hash,
+                    cache_root=root,
+                    cache_scope="bounded_smoke",
+                    producer_variant="corrected_full_cem_K3_R6",
+                    producer_contract=require_molhiv_contract("corrected_full_cem_K3_R6"),
+                    path_radius=3,
+                    cycle_radius=6,
+                    lock_timeout_sec=0.0,
+                )
+            except RuntimeError as exc:
+                assert "build lock is held" in str(exc)
+            else:
+                raise AssertionError("duplicate V3 builder should fail")
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            handle.close()
+
+
+def test_v3_training_requires_complete_full_cache_before_prepare_graph_or_model_construction():
+    with _repo_tmpdir() as tmp:
+        try:
+            molhiv.prepare_dataset(
+                _TinyDataset(),
+                [0],
+                variant="corrected_full_cem_K3_R6",
+                path_radius=3,
+                cycle_radius=6,
+                cache_dir=Path(tmp),
+            )
+        except RuntimeError as exc:
+            assert "full-dataset structural training requires an explicitly prebuilt and validated cache" in str(exc)
+        else:
+            raise AssertionError("V3 structural training without require_complete_cache should fail")
+        try:
+            molhiv.prepare_dataset(
+                _TinyDataset(),
+                [0],
+                variant="corrected_full_cem_K3_R6",
+                path_radius=3,
+                cycle_radius=6,
+                cache_dir=Path(tmp),
+                require_complete_cache=True,
+            )
+        except RuntimeError as exc:
+            assert "full_dataset V3 cache scope requires all official MolHIV graph indices" in str(exc)
+        else:
+            raise AssertionError("incomplete full-dataset cache request should fail")
+
+
+def test_controls_create_no_v3_cache_identity_or_root():
+    assert molhiv.v3_structural_preprocessing_spec(variant="base", path_radius_K=3, cycle_radius_R=6) is None
+    assert molhiv.v3_structural_preprocessing_spec(variant="parameter_matched_base", path_radius_K=3, cycle_radius_R=6) is None
+    with _repo_tmpdir() as tmp:
+        root = Path(tmp)
+        _, meta = molhiv.prepare_dataset(
+            _TinyDataset(),
+            [0],
+            variant="parameter_matched_base",
+            path_radius=3,
+            cycle_radius=6,
+            cache_dir=root,
+        )
+        assert meta["cache_state"] == "none"
+        assert meta["preprocessing_id"] == ""
+        assert sorted(root.rglob("*")) == []
+
+
 def test_source_graph_digest_is_stable_and_label_independent():
     data = _mol_graph()
     clone = data.clone()
@@ -156,6 +473,39 @@ def _write_one_v2_artifact(root: Path, variant: str = "full_cem_bfs_cc", graph_i
     )
     molhiv.atomic_write_json(config_root / "cache_manifest.json", manifest)
     return data, config, config_hash, config_root, artifact_path
+
+
+def _repo_tmpdir():
+    root = ROOT / "tmp" / "tests"
+    root.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(dir=str(root))
+
+
+def _v3_spec(variant: str = "corrected_full_cem_K3_R6", k: int = 3, r: int = 6):
+    spec = molhiv.v3_structural_preprocessing_spec(variant=variant, path_radius_K=k, cycle_radius_R=r)
+    assert spec is not None
+    return spec
+
+
+def _build_tiny_v3_cache(root: Path, variant: str = "corrected_full_cem_K3_R6", k: int = 3, r: int = 6, indices: list[int] | None = None):
+    indices = [0, 1] if indices is None else indices
+    spec = _v3_spec(variant, k, r)
+    config_hash = molhiv.v3_config_hash(spec)
+    contract = require_molhiv_contract(variant)
+    validation = molhiv.build_v3_cache(
+        dataset=_TinyDataset(),
+        indices=indices,
+        spec=spec,
+        config_hash=config_hash,
+        cache_root=root,
+        cache_scope="bounded_smoke",
+        producer_variant=variant,
+        producer_contract=contract,
+        path_radius=k,
+        cycle_radius=r,
+    )
+    config_root = molhiv.v3_config_root(root, spec, config_hash)
+    return spec, config_hash, config_root, validation
 
 
 def test_official_split_indices_are_disjoint():
@@ -1388,6 +1738,41 @@ def test_gpu_script_supports_cache_precompute_and_convergence_modes():
     assert "--convergence_protocol convergence_pilot_v2" in v2_section
     assert "--save_dir /data3/qhu/CSGNN/results/molhiv/convergence_core_v2" in v2_section
     assert "--log_dir /data3/qhu/CSGNN/logs/molhiv/convergence_core_v2" in v2_section
+
+
+def test_cpu_v3_smoke_script_modes_do_not_invoke_cuda_or_training():
+    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
+    assert "CPU_CACHE_MODE=1" in text
+    assert "if [[ \"${CPU_CACHE_MODE}\" != \"1\" ]]" in text
+    for mode in (
+        "preprocess-smoke-corrected-k3r6-v3",
+        "validate-smoke-corrected-k3r6-v3",
+        "preprocess-smoke-reconstruction-r11-v3",
+        "validate-smoke-reconstruction-r11-v3",
+    ):
+        assert f"{mode})" in text
+    corrected_pre = text.split("  preprocess-smoke-corrected-k3r6-v3)", 1)[1].split(";;", 1)[0]
+    corrected_val = text.split("  validate-smoke-corrected-k3r6-v3)", 1)[1].split(";;", 1)[0]
+    recon_pre = text.split("  preprocess-smoke-reconstruction-r11-v3)", 1)[1].split(";;", 1)[0]
+    recon_val = text.split("  validate-smoke-reconstruction-r11-v3)", 1)[1].split(";;", 1)[0]
+    for section in (corrected_pre, corrected_val, recon_pre, recon_val):
+        assert "--device cpu" in section
+        assert "--cache_schema_version 3" in section
+        assert "--cache_scope bounded_smoke" in section
+        assert "--cache_limit_graphs 32" in section
+        assert "--cache_root /data3/qhu/CSGNN/cache/molhiv/smoke_prepared_v3" in section
+        assert "--device cuda" not in section
+        assert "--epochs" not in section
+        assert "--integration_smoke" not in section
+        assert "--convergence_pilot" not in section
+    assert "--precompute_cache_only" in corrected_pre
+    assert "--precompute_cache_only" in recon_pre
+    assert "--allow_bounded_cache_build" in corrected_pre
+    assert "--allow_bounded_cache_build" in recon_pre
+    assert "--validate_cache_only" in corrected_val
+    assert "--validate_cache_only" in recon_val
+    assert "--cycle_radius 6" in corrected_pre
+    assert "--cycle_radius 11" in recon_pre
 
 
 def test_data_pilot_writes_all_expected_stats():
