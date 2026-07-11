@@ -2652,6 +2652,7 @@ def prepare_dataset(
     precompute_cache_only: bool = False,
     require_complete_cache: bool = False,
     allow_bounded_cache_build: bool = False,
+    allow_full_v3_cache_build: bool = False,
     cache_scope: str = "full_dataset",
     cache_limit_graphs: int | None = None,
 ) -> tuple[list[Data], dict]:
@@ -2759,12 +2760,14 @@ def prepare_dataset(
             return [], validation
         if precompute_cache_only:
             if cache_scope == "full_dataset":
-                raise RuntimeError("full_dataset V3 cache precompute is not enabled in this task")
+                if not allow_full_v3_cache_build:
+                    raise RuntimeError("full_dataset V3 cache precompute requires explicit full-cache approval")
             if cache_scope != "bounded_smoke" or not allow_bounded_cache_build or cache_limit_graphs is None:
-                raise RuntimeError(
-                    "bounded smoke V3 cache build requires --cache_scope bounded_smoke, "
-                    "--allow_bounded_cache_build, and --cache_limit_graphs"
-                )
+                if cache_scope != "full_dataset":
+                    raise RuntimeError(
+                        "bounded smoke V3 cache build requires --cache_scope bounded_smoke, "
+                        "--allow_bounded_cache_build, and --cache_limit_graphs"
+                    )
             validation = build_v3_cache(
                 dataset=dataset,
                 indices=indices,
@@ -3959,6 +3962,7 @@ def run_precompute_cache_only(args: argparse.Namespace) -> Path:
             precompute_cache_only=not args.validate_cache_only,
             require_complete_cache=False,
             allow_bounded_cache_build=allow_bounded,
+            allow_full_v3_cache_build=getattr(args, "allow_full_v3_cache_build", False),
             cache_scope=cache_scope,
             cache_limit_graphs=cache_limit,
         )
@@ -4188,6 +4192,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--validate_cache_only", action="store_true")
     parser.add_argument("--require_complete_cache", action="store_true")
     parser.add_argument("--allow_bounded_cache_build", action="store_true")
+    parser.add_argument("--allow_full_v3_cache_build", action="store_true")
     parser.add_argument("--cache_scope", choices=["full_dataset", "bounded_smoke"], default="full_dataset")
     parser.add_argument("--cache_limit_graphs", type=int, default=None)
     parser.add_argument("--diagnose_splits", action="store_true")

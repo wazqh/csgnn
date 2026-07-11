@@ -2411,6 +2411,10 @@ def test_describe_modes_json_has_every_registered_mode_exactly_once():
         "validate-smoke-corrected-k3r6-v3",
         "preprocess-smoke-reconstruction-r11-v3",
         "validate-smoke-reconstruction-r11-v3",
+        "validate-corrected-k3r6-v3",
+        "validate-reconstruction-r11-v3",
+        "preflight-corrected-k3r6-v3",
+        "preflight-reconstruction-r11-v3",
         "legacy-smoke",
         "molhiv-parity-integration-seed0",
         "molhiv-parity-pilot-seeds012",
@@ -2429,6 +2433,7 @@ def test_describe_modes_json_has_every_registered_mode_exactly_once():
     allowed_classes = {
         "SAFE_READ_ONLY",
         "SAFE_BOUNDED_PREPROCESSING",
+        "SAFE_FULL_PREPROCESSING",
         "HISTORICAL_AUDIT_ONLY",
         "DISABLED_UNDERDETERMINED",
         "FUTURE_GATED",
@@ -2456,8 +2461,6 @@ def test_unknown_and_disabled_modes_exit_before_cuda_preflight():
         "molhiv-parity-pilot-seeds012",
         "integration-full-cem",
         "convergence-components-seeds012",
-        "precompute-corrected-k3r6-v3",
-        "precompute-reconstruction-r11-v3",
         "integration-corrected-k3r6-seed0-v3",
         "pilot-corrected-seeds012-v3",
         "final-corrected-seeds",
@@ -2466,7 +2469,7 @@ def test_unknown_and_disabled_modes_exit_before_cuda_preflight():
         assert result.returncode == 3
         assert f"mode={mode}" in result.stderr
         assert "reason_kind=" in result.stderr
-        assert "semantic-contract-dry-run" in result.stderr or "preprocess-smoke" in result.stderr
+        assert "semantic-contract-dry-run" in result.stderr or "validate-corrected" in result.stderr
         assert "CUDA is unavailable" not in result.stderr
 
 
@@ -2546,6 +2549,40 @@ def test_no_successful_shell_mode_is_enabled_performance():
     assert all(row["training"] is False for row in enabled)
     assert all(row["mode_class"] != "ENABLED_PERFORMANCE" for row in enabled)
     assert all(row["device"] == "cpu" for row in enabled)
+
+
+def test_full_cache_modes_are_enabled_cpu_only_cache_only_and_not_cuda_preflight():
+    rows = {row["mode"]: row for row in _described_modes()}
+    for mode in (
+        "precompute-corrected-k3r6-v3",
+        "precompute-reconstruction-r11-v3",
+    ):
+        row = rows[mode]
+        assert row["enabled"] is True
+        assert row["mode_class"] == "SAFE_FULL_PREPROCESSING"
+        assert row["device"] == "cpu"
+        assert row["cache_scope"] == "full_dataset"
+        assert row["graph_limit"] == 0
+        assert row["training"] is False
+        result = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), mode, "--preflight-only"],
+            cwd=str(ROOT),
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode == 0, result.stderr
+        preflight = json.loads(result.stdout)
+        assert preflight["route_id"] in {"corrected_current_k3r6_v3", "reconstruction_gine_cc_r11_v3"}
+        assert preflight["cache_scope"] == "full_dataset"
+        assert preflight["expected_graph_count"] == 41127
+        assert preflight["build_status"] == "preflight_passed"
+    script = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
+    full_block = script.split("run_full_precompute()")[1].split("run_full_validation()")[0]
+    assert "run_cpu_preflight" not in full_block
+    assert "--cache_limit_graphs" not in full_block
+    assert "--allow_bounded_cache_build" not in full_block
+    assert "--allow_full_v3_cache_build" in full_block
+    assert "--precompute_cache_only" in full_block
 
 
 def test_data_pilot_writes_all_expected_stats():
@@ -3030,7 +3067,6 @@ def test_disabled_shell_modes_return_nonzero_without_python_preflight():
         "legacy-smoke",
         "molhiv-parity-integration-seed0",
         "molhiv-parity-pilot-seeds012",
-        "precompute-corrected-k3r6-v3",
         "integration-corrected-k3r6-seed0-v3",
         "pilot-corrected-seeds012-v3",
     ):
@@ -3113,6 +3149,7 @@ def test_repair_gate_json_contains_expected_task6_flags():
         "run_identity_is_merge_key",
         "cost_manifest_keyed",
         "legacy_smoke_disabled",
+        "full_cache_build_approved",
         "settings_lock_required",
     ]
     expected_false = [
@@ -3129,8 +3166,12 @@ def test_repair_gate_json_contains_expected_task6_flags():
         "paperlike_mislabel_executable",
         "future_performance_modes_enabled",
         "paper_parity_claim_allowed",
+        "full_cache_build_complete",
+        "seed0_integration_approved",
+        "gpu_training_approved",
         "gpu_training_ready",
         "full_cache_build_ready",
+        "paper_exact_reproduction_approved",
     ]
     required = set(expected_true + expected_false + [
         "repair_gate_schema_version",
@@ -3147,5 +3188,6 @@ def test_repair_gate_json_contains_expected_task6_flags():
         assert gate[field] is False, field
     assert gate["blocking_reasons"]
     assert "exact legacy MolHIV settings unrecovered" in gate["blocking_reasons"]
+    assert "approved full V3 cache build is not complete" in gate["blocking_reasons"]
     assert gate["derived_contracts"]["corrected"]["hop_levels_present"] == [2, 3]
     assert gate["derived_contracts"]["reconstruction"]["cc_bins"] == [4, 5, 6, 7, 8, 9, 10, 11]

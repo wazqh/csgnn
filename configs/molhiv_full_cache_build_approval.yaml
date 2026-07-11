@@ -1,0 +1,66 @@
+approval_schema_version: 1
+approval_status: approved_cache_build_only
+approval_scope: exact_preprocessing_specs_only
+approved_by: phase_d_8b_1_human_instruction
+approved_at_policy: no_timestamp_in_semantic_cache_identity
+
+settings_lock_commit: 1dfe5d4
+settings_lock_tree: 530b3d01b4873f7b7dcec9a4e770d32210d1a282
+
+runner_repair_commit: 4012451
+bounded_smoke_audit_path: results/molhiv/settings_lock/molhiv_bounded_cache_smoke_audit.json
+bounded_smoke_audit_sha256: 00579fc9e2252d41ce7bdb32f897c0e1e68560dbbb3d2f75ac3f3cb660d29323
+
+historical_82_22_reproduced: false
+paper_exact_reproduction_approved: false
+
+full_cache_build_approved: true
+seed0_integration_approved: false
+gpu_training_approved: false
+full_cache_build_complete: false
+gpu_training_ready: false
+
+approved_routes:
+  - route_id: corrected_current_k3r6_v3
+    variant: corrected_full_cem_K3_R6
+    scientific_label: corrected_current_evaluation
+    preprocessing_id: bfs_exact_hops_2_3__cc_len3_6_binary_logcount
+    cache_schema_version: 3
+    preprocessing_version: molhiv_cem_v3_semantic_cache
+    cache_scope: full_dataset
+    dataset: ogbg-molhiv
+    expected_graph_count: 41127
+    path_hop_start: 2
+    path_hop_end: 3
+    hop_levels_present: [2, 3]
+    cc_bins: [3, 4, 5, 6]
+    cc_channels: [binary, log1p_count]
+    device: cpu
+    training_allowed: false
+  - route_id: reconstruction_gine_cc_r11_v3
+    variant: reconstruction_gine_cc_lenbin_R11
+    scientific_label: explicit_nonexact_reconstruction
+    preprocessing_id: path_none__cc_len4_11_binary
+    cache_schema_version: 3
+    preprocessing_version: molhiv_cem_v3_semantic_cache
+    cache_scope: full_dataset
+    dataset: ogbg-molhiv
+    expected_graph_count: 41127
+    path_enabled: false
+    hop_levels_present: []
+    cc_bins: [4, 5, 6, 7, 8, 9, 10, 11]
+    cc_channels: [binary]
+    not_exact_reproduction: true
+    device: cpu
+    training_allowed: false
+
+prohibited_operations:
+  - GPU training
+  - seed-0 integration
+  - multi-seed pilot
+  - final seeds
+  - checkpoint creation
+  - validation/test evaluator execution
+  - using the reconstruction as an exact paper result
+  - rewriting V2 caches
+  - accepting bounded-smoke caches as full caches

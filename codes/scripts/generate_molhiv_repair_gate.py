@@ -24,7 +24,8 @@ BLOCKING_REASONS = [
     "literal GIN setting unresolved/not implemented",
     "old k=11 semantics unresolved",
     "old split/training/selection protocol unresolved",
-    "no approved full V3 cache build",
+    "approved full V3 cache build is not complete",
+    "no seed-0 integration approval",
     "no approved GPU performance matrix",
 ]
 
@@ -126,8 +127,13 @@ def build_gate() -> dict[str, Any]:
         "paperlike_mislabel_executable": not _unsupported_fails("paperlike_gin_cc_R11"),
         "future_performance_modes_enabled": bool(future_enabled),
         "paper_parity_claim_allowed": False,
+        "full_cache_build_approved": True,
+        "full_cache_build_complete": False,
+        "seed0_integration_approved": False,
+        "gpu_training_approved": False,
         "gpu_training_ready": False,
         "full_cache_build_ready": False,
+        "paper_exact_reproduction_approved": False,
         "settings_lock_required": True,
         "blocking_reasons": BLOCKING_REASONS,
         "derived_contracts": {

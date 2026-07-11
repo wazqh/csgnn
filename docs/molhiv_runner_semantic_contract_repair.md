@@ -46,11 +46,11 @@ Rejected names include `legacy_csgnn_original`, CP-named PathMask or Full-CEM va
 
 ## 6. Disabled shell modes
 
-Historical and misleading shell labels now fail closed, including `legacy-smoke`, old parity modes, old integration/pilot/convergence modes, and historical V2 cache builders. Future corrected/reconstruction full-cache and performance labels are visible but disabled until settings lock.
+Historical and misleading shell labels now fail closed, including `legacy-smoke`, old parity modes, old integration/pilot/convergence modes, and historical V2 cache builders. The corrected/reconstruction full-cache V3 labels are now enabled only as CPU cache-build-only modes after approval validation. Performance labels remain disabled.
 
 ## 7. V3 cache lifecycle
 
-V3 cache identity is semantic and alias independent. Bounded smoke builds are CPU-only, `cache_scope=bounded_smoke`, `cache_limit_graphs=32`, and isolated under smoke roots. Full-dataset structural training requires a complete prebuilt cache and cannot build on miss.
+V3 cache identity is semantic and alias independent. Bounded smoke builds are CPU-only, `cache_scope=bounded_smoke`, `cache_limit_graphs=32`, and isolated under smoke roots. Full-dataset V3 cache construction is approved only for the two exact routes in `configs/molhiv_full_cache_build_approval.yaml`; completion is not claimed until the full cache exists and strict validation passes. Full-dataset structural training requires a complete prebuilt cache and cannot build on miss.
 
 ## 8. Checkpoint/run/completion identity
 
@@ -70,11 +70,13 @@ Configuration decisions are validation-only. Test metrics are descriptive after 
 - Mode description.
 - Bounded CPU V3 preprocessing smoke.
 - Bounded CPU V3 validation smoke.
+- Approved CPU-only full V3 cache construction for the corrected K3/R6 route.
+- Approved CPU-only full V3 cache construction for the non-exact reconstruction R11 route.
+- Read-only full V3 cache validation for those exact routes.
 - Unit tests and audits.
 
 ## 12. Current prohibited operations
 
-- Full cache builds.
 - GPU training.
 - Seed-0 performance integration.
 - Three-seed pilots.
