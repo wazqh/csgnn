@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import fcntl
+import json
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ import torch
 from torch_geometric.data import Data
 
 import experiments.run_molhiv as molhiv
+from scripts import audit_molhiv_contracts, generate_molhiv_repair_gate
 from csgnn import molhiv_study_results as study_results
 from experiments.run_molhiv import (
     build_class_aware_smoke_split,
@@ -2338,106 +2340,212 @@ def test_invalid_environment_rows_cannot_enter_summaries():
     assert summarize_rows(rows) == []
 
 
-def test_gpu_script_uses_explicit_class_aware_smoke_options():
-    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
-    assert "--smoke_train_size" in text
-    assert "--smoke_valid_size" in text
-    assert "--smoke_test_size" in text
-    smoke_sections = text.split("smoke-base)", 1)[1].split("pilot-seeds012)", 1)[0]
-    assert "--limit_graphs 128" not in smoke_sections
+def _run_phase_d_mode(mode: str):
+    return subprocess.run(
+        ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), mode],
+        cwd=str(ROOT),
+        text=True,
+        capture_output=True,
+    )
 
 
-def test_gpu_script_invokes_strict_molecular_preflight():
-    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
-    assert "check_molecular_environment.py" in text
-    assert "--strict" in text
+def _described_modes() -> list[dict]:
+    result = _run_phase_d_mode("describe-modes")
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
 
 
-def test_gpu_script_supports_integration_modes():
-    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
-    assert "integration-base)" in text
-    assert "integration-full-cem)" in text
-    integration_section = text.split("integration-base)", 1)[1].split("pilot-seeds012)", 1)[0]
-    assert "--integration_smoke" in integration_section
-    assert "--limit_graphs" not in integration_section
+def test_semantic_contract_dry_run_exits_zero_without_dataset_cache_model_or_cuda():
+    calls = {"load_dataset": 0, "model": 0, "prepare_dataset": 0, "cuda": 0}
+    original_load = molhiv.load_dataset
+    original_model = molhiv.MolHIVGINE
+    original_prepare = molhiv.prepare_dataset
+    original_cuda_available = torch.cuda.is_available
+
+    def fail_load(*args, **kwargs):
+        calls["load_dataset"] += 1
+        raise AssertionError("dry-run must not load dataset")
+
+    class FailModel:
+        def __init__(self, *args, **kwargs):
+            calls["model"] += 1
+            raise AssertionError("dry-run must not construct model")
+
+    def fail_prepare(*args, **kwargs):
+        calls["prepare_dataset"] += 1
+        raise AssertionError("dry-run must not access cache/prepared data")
+
+    def fail_cuda():
+        calls["cuda"] += 1
+        raise AssertionError("dry-run must not query CUDA")
+
+    try:
+        molhiv.load_dataset = fail_load
+        molhiv.MolHIVGINE = FailModel
+        molhiv.prepare_dataset = fail_prepare
+        torch.cuda.is_available = fail_cuda
+        payload = audit_molhiv_contracts.build_audit()
+    finally:
+        molhiv.load_dataset = original_load
+        molhiv.MolHIVGINE = original_model
+        molhiv.prepare_dataset = original_prepare
+        torch.cuda.is_available = original_cuda_available
+    assert payload["enabled_contract_count"] == len(available_molhiv_variants())
+    assert payload["repair_status"]["variant_contracts_enforced"] is True
+    assert calls == {"load_dataset": 0, "model": 0, "prepare_dataset": 0, "cuda": 0}
+    result = _run_phase_d_mode("semantic-contract-dry-run")
+    assert result.returncode == 0, result.stderr
+    shell_payload = json.loads(result.stdout)
+    assert shell_payload["enabled_contract_count"] == payload["enabled_contract_count"]
 
 
-def test_gpu_script_supports_cache_precompute_and_convergence_modes():
-    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
-    assert "precompute-pilot-caches)" in text
-    assert "rebuild-pilot-caches-v2)" in text
-    assert "convergence-core-seeds012)" in text
-    assert "convergence-core-v2-seeds012)" in text
-    assert "convergence-components-seeds012)" in text
-    assert "--precompute_cache_only" in text
-    assert "--force_rebuild_cache" in text
-    assert "--cache_schema_version 2" in text
-    assert "--convergence_pilot" in text
-    assert "--early_stopping_patience 10" in text
-    precompute_section = text.split("precompute-pilot-caches)", 1)[1].split("convergence-core-seeds012)", 1)[0]
-    assert "base" not in precompute_section
-    assert "parameter_matched_base" not in precompute_section
-    assert "ccfeat_binary_count pathmask_bfs full_cem_bfs_cc" in precompute_section
-    rebuild_section = text.split("rebuild-pilot-caches-v2)", 1)[1].split("convergence-core-seeds012)", 1)[0]
-    assert "--device cpu" in rebuild_section
-    assert "ccfeat_binary_count pathmask_bfs full_cem_bfs_cc" in rebuild_section
-    core_section = text.split("convergence-core-seeds012)", 1)[1].split("convergence-components-seeds012)", 1)[0]
-    component_section = text.split("convergence-components-seeds012)", 1)[1].split("pilot-seeds012)", 1)[0]
-    v2_section = text.split("convergence-core-v2-seeds012)", 1)[1].split("convergence-components-seeds012)", 1)[0]
-    assert "base parameter_matched_base full_cem_bfs_cc" in core_section
-    assert "base parameter_matched_base full_cem_bfs_cc" in v2_section
-    assert "base ccfeat_binary_count pathmask_bfs full_cem_bfs_cc" in component_section
-    for section in (core_section, component_section):
-        assert "--seeds 0 1 2" in section
-        assert "--epochs 30" in section
-        assert "--early_stopping_patience 10" in section
-        assert "--path_radius 3" in section
-        assert "--cycle_radius 6" in section
-        assert "--cache_schema_version 2" in section
-        assert "--cache_root /data3/qhu/CSGNN/cache/molhiv" in section
-        assert "--device cuda" in section
-        assert "--limit_graphs" not in section
-    assert "--epochs 50" in v2_section
-    assert "--early_stopping_patience 10" in v2_section
-    assert "--checkpoint_every 1" in v2_section
-    assert "--convergence_protocol convergence_pilot_v2" in v2_section
-    assert "--save_dir /data3/qhu/CSGNN/results/molhiv/convergence_core_v2" in v2_section
-    assert "--log_dir /data3/qhu/CSGNN/logs/molhiv/convergence_core_v2" in v2_section
+def test_describe_modes_json_has_every_registered_mode_exactly_once():
+    rows = _described_modes()
+    modes = [row["mode"] for row in rows]
+    assert len(modes) == len(set(modes))
+    expected = {
+        "semantic-contract-dry-run",
+        "describe-modes",
+        "--describe",
+        "preprocess-smoke-corrected-k3r6-v3",
+        "validate-smoke-corrected-k3r6-v3",
+        "preprocess-smoke-reconstruction-r11-v3",
+        "validate-smoke-reconstruction-r11-v3",
+        "legacy-smoke",
+        "molhiv-parity-integration-seed0",
+        "molhiv-parity-pilot-seeds012",
+        "integration-full-cem",
+        "convergence-components-seeds012",
+        "precompute-corrected-k3r6-v3",
+        "precompute-reconstruction-r11-v3",
+        "integration-corrected-k3r6-seed0-v3",
+        "integration-reconstruction-r11-seed0-v3",
+        "pilot-corrected-seeds012-v3",
+        "pilot-reconstruction-seeds012-v3",
+        "final-corrected-seeds",
+        "final-reconstruction-seeds",
+    }
+    assert expected.issubset(set(modes))
+    allowed_classes = {
+        "SAFE_READ_ONLY",
+        "SAFE_BOUNDED_PREPROCESSING",
+        "HISTORICAL_AUDIT_ONLY",
+        "DISABLED_UNDERDETERMINED",
+        "FUTURE_GATED",
+    }
+    assert all(row["mode_class"] in allowed_classes for row in rows)
+    assert not any(row["mode_class"] == "ENABLED_PERFORMANCE" for row in rows)
+    assert not any(row["enabled"] and row["device"] == "cuda" for row in rows)
 
 
-def test_cpu_v3_smoke_script_modes_do_not_invoke_cuda_or_training():
-    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
-    assert "CPU_CACHE_MODE=1" in text
-    assert "if [[ \"${CPU_CACHE_MODE}\" != \"1\" ]]" in text
+def test_describe_alias_matches_describe_modes():
+    primary = _run_phase_d_mode("describe-modes")
+    alias = _run_phase_d_mode("--describe")
+    assert primary.returncode == 0
+    assert alias.returncode == 0
+    assert json.loads(primary.stdout) == json.loads(alias.stdout)
+
+
+def test_unknown_and_disabled_modes_exit_before_cuda_preflight():
+    unknown = _run_phase_d_mode("not-a-mode")
+    assert unknown.returncode != 0
+    assert "unknown_mode=not-a-mode" in unknown.stderr
+    for mode in (
+        "legacy-smoke",
+        "molhiv-parity-integration-seed0",
+        "molhiv-parity-pilot-seeds012",
+        "integration-full-cem",
+        "convergence-components-seeds012",
+        "precompute-corrected-k3r6-v3",
+        "precompute-reconstruction-r11-v3",
+        "integration-corrected-k3r6-seed0-v3",
+        "pilot-corrected-seeds012-v3",
+        "final-corrected-seeds",
+    ):
+        result = _run_phase_d_mode(mode)
+        assert result.returncode == 3
+        assert f"mode={mode}" in result.stderr
+        assert "reason_kind=" in result.stderr
+        assert "semantic-contract-dry-run" in result.stderr or "preprocess-smoke" in result.stderr
+        assert "CUDA is unavailable" not in result.stderr
+
+
+def test_cpu_v3_smoke_modes_are_bounded_and_cannot_train_or_satisfy_full_scope():
+    rows = {row["mode"]: row for row in _described_modes()}
     for mode in (
         "preprocess-smoke-corrected-k3r6-v3",
         "validate-smoke-corrected-k3r6-v3",
         "preprocess-smoke-reconstruction-r11-v3",
         "validate-smoke-reconstruction-r11-v3",
     ):
-        assert f"{mode})" in text
-    corrected_pre = text.split("  preprocess-smoke-corrected-k3r6-v3)", 1)[1].split(";;", 1)[0]
-    corrected_val = text.split("  validate-smoke-corrected-k3r6-v3)", 1)[1].split(";;", 1)[0]
-    recon_pre = text.split("  preprocess-smoke-reconstruction-r11-v3)", 1)[1].split(";;", 1)[0]
-    recon_val = text.split("  validate-smoke-reconstruction-r11-v3)", 1)[1].split(";;", 1)[0]
-    for section in (corrected_pre, corrected_val, recon_pre, recon_val):
-        assert "--device cpu" in section
-        assert "--cache_schema_version 3" in section
-        assert "--cache_scope bounded_smoke" in section
-        assert "--cache_limit_graphs 32" in section
-        assert "--cache_root /data3/qhu/CSGNN/cache/molhiv/smoke_prepared_v3" in section
-        assert "--device cuda" not in section
-        assert "--epochs" not in section
-        assert "--integration_smoke" not in section
-        assert "--convergence_pilot" not in section
-    assert "--precompute_cache_only" in corrected_pre
-    assert "--precompute_cache_only" in recon_pre
-    assert "--allow_bounded_cache_build" in corrected_pre
-    assert "--allow_bounded_cache_build" in recon_pre
-    assert "--validate_cache_only" in corrected_val
-    assert "--validate_cache_only" in recon_val
-    assert "--cycle_radius 6" in corrected_pre
-    assert "--cycle_radius 11" in recon_pre
+        row = rows[mode]
+        assert row["enabled"] is True
+        assert row["device"] == "cpu"
+        assert row["cache_scope"] == "bounded_smoke"
+        assert row["graph_limit"] == 32
+        assert row["training"] is False
+    corrected = molhiv.v3_structural_preprocessing_spec(
+        variant="corrected_full_cem_K3_R6",
+        path_radius_K=3,
+        cycle_radius_R=6,
+    )
+    reconstruction = molhiv.v3_structural_preprocessing_spec(
+        variant="reconstruction_gine_cc_lenbin_R11",
+        path_radius_K=3,
+        cycle_radius_R=11,
+    )
+    assert corrected is not None
+    assert reconstruction is not None
+    assert corrected.cache_schema_version == 3
+    assert corrected.path_hop_start == 2
+    assert corrected.path_hop_end == 3
+    assert list(corrected.cc_length_bins) == [3, 4, 5, 6]
+    assert list(corrected.cc_channels) == ["binary", "log1p_count"]
+    assert reconstruction.path_enabled is False
+    assert list(reconstruction.cc_length_bins) == [4, 5, 6, 7, 8, 9, 10, 11]
+    assert list(reconstruction.cc_channels) == ["binary"]
+    split = {"train": torch.arange(33), "valid": torch.tensor([], dtype=torch.long), "test": torch.tensor([], dtype=torch.long)}
+
+    def fake_load_dataset(_root, *, with_evaluator=True):
+        assert with_evaluator is False
+        return _TinyDataset(), split, None
+
+    original = molhiv.load_dataset
+    try:
+        molhiv.load_dataset = fake_load_dataset
+        with tempfile.TemporaryDirectory() as tmp:
+            args = SimpleNamespace(
+                variant="corrected_full_cem_K3_R6",
+                data_root=tmp,
+                limit_graphs=None,
+                path_radius=3,
+                cycle_radius=6,
+                cache_dir=tmp,
+                cache_schema_version=3,
+                force_rebuild_cache=False,
+                validate_cache_only=False,
+                allow_bounded_cache_build=True,
+                cache_scope="bounded_smoke",
+                cache_limit_graphs=33,
+                save_dir=tmp,
+            )
+            try:
+                molhiv.run_precompute_cache_only(args)
+            except RuntimeError as exc:
+                assert "exceeds max 32" in str(exc)
+            else:
+                raise AssertionError("bounded smoke graph limit above 32 should fail")
+    finally:
+        molhiv.load_dataset = original
+
+
+def test_no_successful_shell_mode_is_enabled_performance():
+    rows = _described_modes()
+    enabled = [row for row in rows if row["enabled"]]
+    assert enabled
+    assert all(row["training"] is False for row in enabled)
+    assert all(row["mode_class"] != "ENABLED_PERFORMANCE" for row in enabled)
+    assert all(row["device"] == "cpu" for row in enabled)
 
 
 def test_data_pilot_writes_all_expected_stats():
@@ -2918,7 +3026,14 @@ def test_generic_variant_registry_remains_usable_outside_molhiv_contracts():
 
 
 def test_disabled_shell_modes_return_nonzero_without_python_preflight():
-    for mode in ("legacy-smoke", "molhiv-parity-integration-seed0", "molhiv-parity-pilot-seeds012"):
+    for mode in (
+        "legacy-smoke",
+        "molhiv-parity-integration-seed0",
+        "molhiv-parity-pilot-seeds012",
+        "precompute-corrected-k3r6-v3",
+        "integration-corrected-k3r6-seed0-v3",
+        "pilot-corrected-seeds012-v3",
+    ):
         result = subprocess.run(
             ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), mode],
             cwd=str(ROOT),
@@ -2926,7 +3041,8 @@ def test_disabled_shell_modes_return_nonzero_without_python_preflight():
             capture_output=True,
         )
         assert result.returncode == 3
-        assert "DISABLED: this mode used misleading or underdetermined semantics" in result.stderr
+        assert f"mode={mode}" in result.stderr
+        assert "disabled=true" in result.stderr
         assert "CUDA is unavailable" not in result.stderr
 
 
@@ -2975,11 +3091,61 @@ def test_corrected_variant_semantics_metadata_marks_no_double_count():
     assert meta["double_count_1hop"] is False
 
 
-def test_gpu_script_disables_parity_modes_explicitly():
-    text = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
-    assert "molhiv-parity-integration-seed0)" in text
-    assert "molhiv-parity-pilot-seeds012)" in text
-    assert "legacy-smoke|molhiv-parity-integration-seed0|molhiv-parity-pilot-seeds012)" in text
-    assert text.count("DISABLED: this mode used misleading or underdetermined semantics") >= 4
-    assert "paperlike_csgnn_without_cs" not in text
-    assert "paperlike_gin_cc_R11" not in text
+def test_repair_gate_json_contains_expected_task6_flags():
+    gate = generate_molhiv_repair_gate.build_gate()
+    expected_true = [
+        "variant_contracts_enforced",
+        "empty_hop_exact_zero",
+        "unsupported_node_update_exact_zero",
+        "cache_v2_historical_boundary_enforced",
+        "cache_v3_semantic_identity_enforced",
+        "cache_alias_independent",
+        "cache_stores_only_consumed_hops",
+        "cache_build_training_separated",
+        "checkpoint_code_identity_enforced",
+        "skip_completed_real",
+        "all_completed_skips_dataset",
+        "test_done_reuses_result",
+        "final_test_exactly_once_fail_closed",
+        "summary_exact_config_isolated",
+        "protocol_exact_match_required",
+        "validation_test_effects_separated",
+        "run_identity_is_merge_key",
+        "cost_manifest_keyed",
+        "legacy_smoke_disabled",
+        "settings_lock_required",
+    ]
+    expected_false = [
+        "silent_backend_fallback_possible",
+        "full_training_cache_miss_build_possible",
+        "bounded_smoke_can_satisfy_full_training",
+        "historical_checkpoint_auto_migration_possible",
+        "dirty_official_run_allowed",
+        "test_pending_auto_rerun_possible",
+        "paired_metric_default_exists",
+        "test_used_for_decision",
+        "cost_manifest_completed_can_regress_to_plan",
+        "skipped_completed_adds_gpu_cost",
+        "paperlike_mislabel_executable",
+        "future_performance_modes_enabled",
+        "paper_parity_claim_allowed",
+        "gpu_training_ready",
+        "full_cache_build_ready",
+    ]
+    required = set(expected_true + expected_false + [
+        "repair_gate_schema_version",
+        "branch",
+        "git_commit",
+        "git_tree_hash",
+        "worktree_dirty",
+        "blocking_reasons",
+    ])
+    assert required.issubset(gate)
+    for field in expected_true:
+        assert gate[field] is True, field
+    for field in expected_false:
+        assert gate[field] is False, field
+    assert gate["blocking_reasons"]
+    assert "exact legacy MolHIV settings unrecovered" in gate["blocking_reasons"]
+    assert gate["derived_contracts"]["corrected"]["hop_levels_present"] == [2, 3]
+    assert gate["derived_contracts"]["reconstruction"]["cc_bins"] == [4, 5, 6, 7, 8, 9, 10, 11]

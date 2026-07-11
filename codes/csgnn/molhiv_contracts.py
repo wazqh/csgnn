@@ -310,6 +310,13 @@ def available_molhiv_variants() -> tuple[str, ...]:
     return tuple(MOLHIV_CONTRACTS)
 
 
+def rejected_molhiv_variants() -> dict[str, dict[str, str]]:
+    return {
+        name: {"claimed_semantics": claimed_semantics, "replacement": replacement}
+        for name, (claimed_semantics, replacement) in sorted(_UNSUPPORTED.items())
+    }
+
+
 def _unsupported_message(name: str, claimed_semantics: str, replacement: str = "") -> str:
     replacement_text = f" Available replacement: {replacement}." if replacement else ""
     return (
