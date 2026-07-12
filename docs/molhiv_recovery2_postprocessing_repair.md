@@ -41,6 +41,11 @@ The v2 postprocessor verifies the immutable source bundle and fails closed on
 conflicting existing v2 outputs. Re-running the postprocessor with identical
 inputs produces byte-identical semantic outputs.
 
+Durable D.9B-5 evidence for that byte-identical behavior is recorded separately
+in `postprocessor_generation_evidence_v2.json`. The evidence manifest indexes
+the nine semantic v2 files by size, SHA-256, row count, duplicate-row count, and
+a semantic bundle digest, and is excluded from its own digest.
+
 ## V2 Contract
 
 The v2 runs CSV contains exactly three rows. Model identity is recovered from

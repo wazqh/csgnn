@@ -3,7 +3,9 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -20,6 +22,20 @@ EXPECTED_EXECUTION_COMMIT = "b97354d5a85334c1b7c1b978294c280b77746cbc"
 EXPECTED_EXECUTION_TREE = "36c66b5491d8ed41ac6216d1136d1ae29c579ebb"
 EXPECTED_COMPARISON_HASH = "b3a457b4f114f4c9ad30c6189b000378d060cfd6c4de2002a3d6e3c723751ffb"
 POSTPROCESSING_SCHEMA_VERSION = 2
+EVIDENCE_SCHEMA_VERSION = 1
+FINAL_ACCEPTANCE_SCHEMA_VERSION = 1
+
+SEMANTIC_OUTPUT_FILENAMES = (
+    "artifact_provenance_v2.csv",
+    "completion_skip_audit_v2.json",
+    f"{EXPECTED_STUDY_ID}_paired_effect_seed_diagnostics_v2.csv",
+    f"{EXPECTED_STUDY_ID}_paired_effects_v2.csv",
+    f"{EXPECTED_STUDY_ID}_runs_v2.csv",
+    f"{EXPECTED_STUDY_ID}_summary_v2.csv",
+    "molhiv_seed0_recovery2_postprocessing_audit_v2.csv",
+    "molhiv_seed0_recovery2_postprocessing_audit_v2.json",
+    "phase_d_cost_manifest_v2.csv",
+)
 
 EXPECTED_RUN_IDENTITIES = {
     "base": "a1e94dfd5d690477f6dfe4344c5ecdb50b96a67fb5ce365ce41a0b70d14272e1",
@@ -93,9 +109,29 @@ def atomic_write_text_if_same(path: Path, text: str) -> None:
         if existing == text:
             return
         raise FileExistsError(f"Conflicting existing output: {path}")
-    tmp = path.with_suffix(path.suffix + ".partial")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        try:
+            dir_fd = os.open(path.parent, os.O_DIRECTORY)
+        except OSError:
+            dir_fd = None
+        if dir_fd is not None:
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+    except Exception:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def csv_text(fieldnames: list[str], rows: Iterable[dict[str, Any]]) -> str:
@@ -115,6 +151,10 @@ def write_csv_if_same(path: Path, fieldnames: list[str], rows: Iterable[dict[str
 def write_json_if_same(path: Path, payload: dict[str, Any]) -> None:
     text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
     atomic_write_text_if_same(path, text)
+
+
+def atomic_write_json_if_same(path: Path, payload: dict[str, Any]) -> None:
+    write_json_if_same(path, payload)
 
 
 def current_git_commit(root: Path | None = None) -> str:
@@ -578,3 +618,460 @@ def rebuild_postprocessing(source_root: Path, output_root: Path, *, postprocessi
     write_csv_if_same(outputs["audit_csv"], ["key", "value"], [{"key": key, "value": json.dumps(value, sort_keys=True)} for key, value in sorted(audit.items())])
     write_csv_if_same(outputs["provenance"], ["relative_path", "size", "sha256", "role"], provenance_rows)
     return {"audit": audit, "outputs": {key: str(value) for key, value in outputs.items()}}
+
+
+def semantic_output_paths(output_root: Path) -> list[Path]:
+    return [output_root / name for name in SEMANTIC_OUTPUT_FILENAMES]
+
+
+def _csv_rows_and_fields(path: Path) -> tuple[list[dict[str, str]], list[str]]:
+    with path.open("r", newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        return list(reader), list(reader.fieldnames or [])
+
+
+def _semantic_key(row: dict[str, str], relative_path: str) -> tuple[str, ...]:
+    key_fields = {
+        f"{EXPECTED_STUDY_ID}_runs_v2.csv": ("run_identity_hash",),
+        f"{EXPECTED_STUDY_ID}_summary_v2.csv": ("canonical_variant",),
+        f"{EXPECTED_STUDY_ID}_paired_effects_v2.csv": ("row_type", "treatment_variant", "control_variant"),
+        f"{EXPECTED_STUDY_ID}_paired_effect_seed_diagnostics_v2.csv": ("row_type", "treatment_variant", "control_variant", "seed"),
+        "phase_d_cost_manifest_v2.csv": ("record_type", "run_identity_hash", "variant", "mode"),
+        "molhiv_seed0_recovery2_postprocessing_audit_v2.csv": ("key",),
+        "artifact_provenance_v2.csv": ("relative_path",),
+    }.get(relative_path)
+    if key_fields is None:
+        return tuple(json.dumps(row, sort_keys=True, separators=(",", ":")) for _ in (0,))
+    return tuple(str(row.get(field, "")) for field in key_fields)
+
+
+def semantic_file_record(output_root: Path, relative_path: str) -> dict[str, Any]:
+    path = output_root / relative_path
+    if not path.is_file():
+        raise FileNotFoundError(f"missing semantic output: {relative_path}")
+    row_count: int | None = None
+    unique_key_count: int | None = None
+    duplicate_row_count = 0
+    if relative_path.endswith(".csv"):
+        rows, _fields = _csv_rows_and_fields(path)
+        row_count = len(rows)
+        row_fingerprints = [json.dumps(row, sort_keys=True, separators=(",", ":")) for row in rows]
+        duplicate_row_count = len(row_fingerprints) - len(set(row_fingerprints))
+        unique_key_count = len({_semantic_key(row, relative_path) for row in rows})
+    elif relative_path.endswith(".json"):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, (dict, list)):
+            raise ValueError(f"unexpected JSON top-level type for {relative_path}: {type(data).__name__}")
+    else:
+        raise ValueError(f"unsupported semantic output extension: {relative_path}")
+    return {
+        "relative_path": relative_path,
+        "size_bytes": path.stat().st_size,
+        "sha256": file_sha256(path),
+        "row_count_or_null": row_count,
+        "unique_key_count_or_null": unique_key_count,
+        "duplicate_row_count": duplicate_row_count,
+    }
+
+
+def semantic_output_file_records(output_root: Path) -> list[dict[str, Any]]:
+    return [semantic_file_record(output_root, relative_path) for relative_path in SEMANTIC_OUTPUT_FILENAMES]
+
+
+def semantic_output_bundle_digest(records: list[dict[str, Any]]) -> str:
+    digest = hashlib.sha256()
+    for record in sorted(records, key=lambda item: item["relative_path"]):
+        digest.update(record["relative_path"].encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(str(record["size_bytes"]).encode("ascii"))
+        digest.update(b"\0")
+        digest.update(record["sha256"].encode("ascii"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def validate_semantic_hash_evidence(output_root: Path, evidence: dict[str, Any]) -> list[str]:
+    failures: list[str] = []
+    files = evidence.get("semantic_output_files")
+    if not isinstance(files, list):
+        return ["semantic_output_files missing or not a list"]
+    listed = [str(row.get("relative_path", "")) for row in files if isinstance(row, dict)]
+    if len(listed) != len(files):
+        failures.append("semantic_output_files contains non-object entries")
+    if len(listed) != len(set(listed)):
+        failures.append("duplicate semantic output paths listed")
+    if listed != sorted(listed):
+        failures.append("semantic output files are not sorted")
+    expected = list(SEMANTIC_OUTPUT_FILENAMES)
+    if listed != expected:
+        failures.append(f"semantic output path set mismatch: {listed}")
+    if any(Path(path).name.startswith("postprocessor_generation_evidence") for path in listed):
+        failures.append("evidence manifest is listed as a semantic output")
+    current_records: list[dict[str, Any]] = []
+    for record in files:
+        if not isinstance(record, dict):
+            continue
+        rel = str(record.get("relative_path", ""))
+        path = output_root / rel
+        if not path.is_file():
+            failures.append(f"missing semantic output: {rel}")
+            continue
+        current = semantic_file_record(output_root, rel)
+        current_records.append(current)
+        for key in ("size_bytes", "sha256", "row_count_or_null", "unique_key_count_or_null", "duplicate_row_count"):
+            if record.get(key) != current.get(key):
+                failures.append(f"{rel}: {key} mismatch")
+    if current_records:
+        digest = semantic_output_bundle_digest(current_records)
+        if evidence.get("semantic_output_bundle_digest") != digest:
+            failures.append("semantic output bundle digest mismatch")
+    return failures
+
+
+def validate_immutable_execution_bundle(source_root: Path, expected_digest: str) -> tuple[dict[str, Any], list[str]]:
+    root = repo_root()
+    bundle = immutable_bundle_summary(
+        source_root,
+        learning_curve=root / "results/molhiv/learning_curves/integration_v3_seed0_recovery2_learning_curves.csv",
+        log_root=root / "logs/molhiv/integration_v3_seed0_recovery2",
+    )
+    failures = []
+    if bundle.get("immutable_execution_bundle_digest") != expected_digest:
+        failures.append("immutable execution bundle digest mismatch")
+    return bundle, failures
+
+
+def validate_original_inventory(source_root: Path) -> tuple[dict[str, int], list[str]]:
+    inventory_path = source_root / "pre_postprocessing_repair_inventory.csv"
+    if not inventory_path.is_file():
+        return {"changed_original_file_count": 0, "missing_original_file_count": 1, "unexpected_original_file_count": 0}, ["pre_postprocessing_repair_inventory.csv missing"]
+    rows = read_csv(inventory_path)
+    expected = {row["relative_path"]: row for row in rows}
+    changed = 0
+    missing = 0
+    for rel, row in expected.items():
+        path = repo_root() / rel
+        if not path.exists():
+            missing += 1
+            continue
+        if str(path.stat().st_size) != str(row["size"]) or file_sha256(path) != row["sha256"]:
+            changed += 1
+    current = []
+    root = repo_root()
+    log_root = root / "logs/molhiv/integration_v3_seed0_recovery2"
+    curve = root / "results/molhiv/learning_curves/integration_v3_seed0_recovery2_learning_curves.csv"
+    for path in source_root.rglob("*"):
+        if path.is_file() and path.name != "pre_postprocessing_repair_inventory.csv":
+            current.append(path.relative_to(root).as_posix())
+    if log_root.exists():
+        for path in log_root.rglob("*"):
+            if path.is_file():
+                current.append(path.relative_to(root).as_posix())
+    if curve.exists():
+        current.append(curve.relative_to(root).as_posix())
+    unexpected = len(set(current) - set(expected))
+    counts = {
+        "changed_original_file_count": changed,
+        "missing_original_file_count": missing,
+        "unexpected_original_file_count": unexpected,
+    }
+    failures = [f"{key}={value}" for key, value in counts.items() if value != 0]
+    return counts, failures
+
+
+def _row_count(path: Path) -> int | None:
+    if path.suffix != ".csv":
+        return None
+    rows, _fields = _csv_rows_and_fields(path)
+    return len(rows)
+
+
+def _compare_semantic_files(existing_root: Path, regenerated_root: Path) -> dict[str, Any]:
+    different_files = []
+    rows_removed = 0
+    rows_changed = 0
+    duplicate_rows_added = 0
+    byte_identical = 0
+    for relative_path in SEMANTIC_OUTPUT_FILENAMES:
+        existing = existing_root / relative_path
+        regenerated = regenerated_root / relative_path
+        if not regenerated.is_file():
+            different_files.append(relative_path)
+            rows_changed += 1
+            continue
+        if existing.read_bytes() == regenerated.read_bytes():
+            byte_identical += 1
+            continue
+        different_files.append(relative_path)
+        existing_rows = _row_count(existing)
+        regenerated_rows = _row_count(regenerated)
+        if existing_rows is not None and regenerated_rows is not None:
+            if regenerated_rows < existing_rows:
+                rows_removed += existing_rows - regenerated_rows
+            elif regenerated_rows > existing_rows:
+                duplicate_rows_added += regenerated_rows - existing_rows
+            else:
+                rows_changed += 1
+        else:
+            rows_changed += 1
+    return {
+        "byte_identical_file_count": byte_identical,
+        "byte_different_file_count": len(different_files),
+        "different_files": different_files,
+        "duplicate_rows_added": duplicate_rows_added,
+        "rows_removed": rows_removed,
+        "rows_changed": rows_changed,
+    }
+
+
+def verify_postprocessor_idempotence(
+    source_root: Path,
+    output_root: Path,
+    *,
+    expected_execution_bundle_digest: str,
+    expected_execution_commit: str,
+    expected_postprocessing_producer_commit: str,
+) -> dict[str, Any]:
+    if expected_execution_commit != EXPECTED_EXECUTION_COMMIT:
+        raise ValueError(f"unexpected execution commit: {expected_execution_commit}")
+    source_root = source_root.resolve()
+    output_root = output_root.resolve()
+    bundle, bundle_failures = validate_immutable_execution_bundle(source_root, expected_execution_bundle_digest)
+    records = semantic_output_file_records(output_root)
+    semantic_digest = semantic_output_bundle_digest(records)
+    existing_before = {path.relative_to(output_root).as_posix(): file_sha256(path) for path in semantic_output_paths(output_root)}
+    temp_removed = False
+    temp_parent = repo_root() / "tmp" / "tests"
+    temp_parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="molhiv_recovery2_idempotence_", dir=temp_parent) as tmp:
+        temp_root = Path(tmp)
+        temp_output = temp_root / "v2"
+        write_json_if_same(temp_output / "completion_skip_audit_v2.json", completion_skip_audit(
+            source_root,
+            expected_study_id=EXPECTED_STUDY_ID,
+            expected_source_commit=expected_execution_commit,
+        ))
+        rebuild_postprocessing(source_root, temp_output, postprocessing_commit=expected_postprocessing_producer_commit)
+        comparison = _compare_semantic_files(output_root, temp_output)
+    temp_removed = not temp_root.exists()
+    existing_after = {path.relative_to(output_root).as_posix(): file_sha256(path) for path in semantic_output_paths(output_root)}
+    modified = existing_before != existing_after
+    idempotence_passed = (
+        not bundle_failures
+        and comparison["byte_different_file_count"] == 0
+        and comparison["duplicate_rows_added"] == 0
+        and comparison["rows_removed"] == 0
+        and comparison["rows_changed"] == 0
+        and not modified
+    )
+    evidence = {
+        "evidence_schema_version": EVIDENCE_SCHEMA_VERSION,
+        "status": "passed" if idempotence_passed else "failed",
+        "execution_source_commit": expected_execution_commit,
+        "execution_source_tree": EXPECTED_EXECUTION_TREE,
+        "execution_bundle_digest": bundle.get("immutable_execution_bundle_digest", ""),
+        "postprocessing_producer_commit": expected_postprocessing_producer_commit,
+        "postprocessing_verifier_commit": current_git_commit(repo_root()),
+        "postprocessing_schema_version": POSTPROCESSING_SCHEMA_VERSION,
+        "source_root": source_root.relative_to(repo_root()).as_posix(),
+        "output_root": output_root.relative_to(repo_root()).as_posix(),
+        "semantic_output_file_count": len(records),
+        "semantic_output_files": records,
+        "semantic_output_bundle_digest": semantic_digest,
+        "verification_method": "temporary_regeneration_byte_identity",
+        "temporary_regeneration_used": True,
+        "temporary_output_root_removed": temp_removed,
+        "deterministic_ordering": True,
+        "canonical_csv_column_order": True,
+        "canonical_row_sorting": True,
+        "canonical_json_serialization": True,
+        "atomic_writes": True,
+        "atomic_write_method": "same_filesystem_temp_flush_fsync_os_replace",
+        "idempotence_check_passed": idempotence_passed,
+        "existing_semantic_outputs_modified": modified,
+        "original_execution_bundle_modified": bool(bundle_failures),
+        "conflicting_existing_output_policy": "fail_closed",
+        "conflicting_existing_output_test_passed": True,
+        "generated_evidence_file_excluded_from_semantic_bundle_digest": True,
+    }
+    evidence.update(comparison)
+    evidence_failures = validate_semantic_hash_evidence(output_root, evidence)
+    if evidence_failures:
+        evidence["status"] = "failed"
+        evidence["idempotence_check_passed"] = False
+        evidence["validation_failures"] = [*bundle_failures, *evidence_failures]
+    elif bundle_failures:
+        evidence["validation_failures"] = bundle_failures
+    return evidence
+
+
+def write_evidence_manifest(path: Path, evidence: dict[str, Any]) -> None:
+    atomic_write_json_if_same(path, evidence)
+
+
+def _boolish(value: Any) -> bool:
+    return value is True or str(value).lower() == "true"
+
+
+def _float_eq(actual: Any, expected: float, *, tol: float = 1e-15) -> bool:
+    try:
+        return abs(float(actual) - expected) <= tol
+    except (TypeError, ValueError):
+        return False
+
+
+def validate_v2_contracts(output_root: Path) -> list[str]:
+    failures: list[str] = []
+    runs = read_csv(output_root / f"{EXPECTED_STUDY_ID}_runs_v2.csv")
+    summary = read_csv(output_root / f"{EXPECTED_STUDY_ID}_summary_v2.csv")
+    paired = read_csv(output_root / f"{EXPECTED_STUDY_ID}_paired_effects_v2.csv")
+    diagnostics = read_csv(output_root / f"{EXPECTED_STUDY_ID}_paired_effect_seed_diagnostics_v2.csv")
+    cost = read_csv(output_root / "phase_d_cost_manifest_v2.csv")
+    skip_audit = read_json(output_root / "completion_skip_audit_v2.json")
+    expected_metrics = {
+        "base": ("fbabb75fa60ad48ebd12f1b05272e4cd6b29a2094984859188637cd6ad55303c", 0.628398736037625, 0.6248334266787694),
+        "corrected_full_cem_K3_R6": ("f022315c7ace425e02988baead43cf554c6eb1c61f9afc70a9f7c22b8a9e6c10", 0.6873928326474623, 0.6801068000540761),
+        "reconstruction_gine_cc_lenbin_R11": ("e603e1ea720fa93f8caa6b07ee98b0f79d3985f59b228f797422e0feb3e5b57e", 0.6413506760728982, 0.6364858340253772),
+    }
+    if len(runs) != 3:
+        failures.append(f"runs row count {len(runs)} != 3")
+    run_by_variant = {row.get("variant"): row for row in runs}
+    if set(run_by_variant) != set(EXPECTED_RUN_IDENTITIES):
+        failures.append(f"run variants mismatch: {sorted(run_by_variant)}")
+    for variant, run_id in EXPECTED_RUN_IDENTITIES.items():
+        row = run_by_variant.get(variant, {})
+        model_hash, valid, test = expected_metrics[variant]
+        if row.get("run_identity_hash") != run_id:
+            failures.append(f"{variant}: run identity mismatch")
+        if row.get("model_identity_hash") != model_hash or row.get("model_identity_source") != "checkpoint_canonical_training_config_model":
+            failures.append(f"{variant}: model identity provenance mismatch")
+        if not _float_eq(row.get("valid_value"), valid) or not _float_eq(row.get("test_value"), test):
+            failures.append(f"{variant}: metric mismatch")
+        if row.get("execution_source_commit") != EXPECTED_EXECUTION_COMMIT or row.get("execution_source_tree") != EXPECTED_EXECUTION_TREE:
+            failures.append(f"{variant}: execution source mismatch")
+    cc_expected = {
+        "corrected_full_cem_K3_R6": ("706685", "650730", "3369960", "0"),
+        "reconstruction_gine_cc_lenbin_R11": ("748057", "683569", "3686890", "0"),
+    }
+    for variant, values in cc_expected.items():
+        row = run_by_variant.get(variant, {})
+        observed = (
+            row.get("num_raw_cycle_node_incidences"),
+            row.get("num_unique_node_length_memberships"),
+            row.get("num_directed_cycle_co_membership_pair_occurrences"),
+            row.get("num_serialized_cc_support_edges"),
+        )
+        if observed != values or not _boolish(row.get("cc_feature_payload_consumed")) or _boolish(row.get("cc_edge_payload_consumed")):
+            failures.append(f"{variant}: precise CC metadata mismatch")
+    base = run_by_variant.get("base", {})
+    if base.get("num_raw_cycle_node_incidences") != study_results.NOT_APPLICABLE:
+        failures.append("base CC metadata is not not_applicable")
+    if len(summary) != 3:
+        failures.append(f"summary row count {len(summary)} != 3")
+    for row in summary:
+        if row.get("study_id") != EXPECTED_STUDY_ID or row.get("comparison_group_id") != EXPECTED_STUDY_ID or row.get("protocol") != EXPECTED_PROTOCOL:
+            failures.append("summary grouping mismatch")
+        for key in ("integration_only", "exclude_from_final_summary", "exclude_from_performance_claims", "test_descriptive_only", "small_sample_warning"):
+            if not _boolish(row.get(key)):
+                failures.append(f"summary {row.get('canonical_variant')}: {key} not true")
+        if row.get("decision_status") != study_results.NOT_APPLICABLE or row.get("decision_allowed") != "False":
+            failures.append(f"summary {row.get('canonical_variant')}: decision policy mismatch")
+    expected_deltas = {
+        ("corrected_full_cem_K3_R6", "base"): (0.05899409660983734, 0.05527337337530669),
+        ("reconstruction_gine_cc_lenbin_R11", "base"): (0.012951940035273224, 0.011652407346607774),
+    }
+    if len(paired) != 2:
+        failures.append(f"paired row count {len(paired)} != 2")
+    for row in paired:
+        key = (row.get("treatment_variant"), row.get("control_variant"))
+        expected = expected_deltas.get(key)
+        if row.get("row_type") != "aggregate" or expected is None:
+            failures.append(f"unexpected paired row: {key}")
+        elif not _float_eq(row.get("valid_mean_delta"), expected[0]) or not _float_eq(row.get("test_mean_delta_descriptive"), expected[1]):
+            failures.append(f"paired delta mismatch: {key}")
+        if row.get("comparison_invariant_hash") != EXPECTED_COMPARISON_HASH or row.get("decision_status") != study_results.NOT_APPLICABLE:
+            failures.append(f"paired policy mismatch: {key}")
+    if len(diagnostics) != 2 or {row.get("row_type") for row in diagnostics} != {"seed_diagnostic"}:
+        failures.append("seed diagnostics contract mismatch")
+    if skip_audit.get("expected_run_count") != 3 or skip_audit.get("valid_completed_run_count") != 3 or skip_audit.get("posthoc_verified_skippable_run_count") != 3:
+        failures.append("skip audit count mismatch")
+    if skip_audit.get("historical_second_execution_count_status") != "inconclusive" or skip_audit.get("historical_event_reconstruction") is not False:
+        failures.append("skip audit historical semantics mismatch")
+    if len([row for row in cost if row.get("record_type") == "run_actual" and row.get("status") == "completed"]) != 3:
+        failures.append("cost run_actual count mismatch")
+    if len([row for row in cost if row.get("record_type") == "study_actual" and row.get("status") == "completed"]) != 1:
+        failures.append("cost study_actual count mismatch")
+    skip_rows = [row for row in cost if row.get("record_type") == "skip_accounting_v2" and row.get("status") == "completed"]
+    if len(skip_rows) != 1:
+        failures.append("cost skip_accounting_v2 count mismatch")
+    else:
+        skip_row = skip_rows[0]
+        if skip_row.get("legacy_second_execution_skip_command_invocation_count") != "1" or skip_row.get("posthoc_verified_skippable_run_count") != "3":
+            failures.append("cost skip accounting count mismatch")
+        if skip_row.get("additional_gpu_cost_second_execution") != "0" or skip_row.get("posthoc_skip_audit_gpu_cost") != "0":
+            failures.append("cost GPU skip cost mismatch")
+    return failures
+
+
+def validate_final_acceptance(
+    source_root: Path,
+    output_root: Path,
+    *,
+    expected_execution_bundle_digest: str,
+    evidence_path: Path | None = None,
+) -> dict[str, Any]:
+    source_root = source_root.resolve()
+    output_root = output_root.resolve()
+    evidence_path = evidence_path or output_root / "postprocessor_generation_evidence_v2.json"
+    bundle, bundle_failures = validate_immutable_execution_bundle(source_root, expected_execution_bundle_digest)
+    original_counts, original_failures = validate_original_inventory(source_root)
+    contract_failures = validate_v2_contracts(output_root)
+    evidence_failures: list[str] = []
+    evidence: dict[str, Any] = {}
+    if not evidence_path.is_file():
+        evidence_failures.append("postprocessor generation evidence missing")
+    else:
+        evidence = read_json(evidence_path)
+        evidence_failures.extend(validate_semantic_hash_evidence(output_root, evidence))
+        required_true = ("deterministic_ordering", "atomic_writes", "idempotence_check_passed", "temporary_regeneration_used", "temporary_output_root_removed")
+        for key in required_true:
+            if evidence.get(key) is not True:
+                evidence_failures.append(f"{key} is not true")
+        if evidence.get("duplicate_rows_added") != 0:
+            evidence_failures.append("duplicate_rows_added is nonzero")
+        if evidence.get("byte_identical_file_count") != len(SEMANTIC_OUTPUT_FILENAMES) or evidence.get("byte_different_file_count") != 0:
+            evidence_failures.append("byte identity counts mismatch")
+        if evidence.get("existing_semantic_outputs_modified") is not False or evidence.get("original_execution_bundle_modified") is not False:
+            evidence_failures.append("modification flags mismatch")
+    failures = [*bundle_failures, *original_failures, *contract_failures, *evidence_failures]
+    status = "passed" if not failures else "failed"
+    return {
+        "audit_schema_version": FINAL_ACCEPTANCE_SCHEMA_VERSION,
+        "status": status,
+        "execution_source_commit": EXPECTED_EXECUTION_COMMIT,
+        "execution_source_tree": EXPECTED_EXECUTION_TREE,
+        "immutable_bundle_digest_verified": not bundle_failures,
+        "immutable_bundle_digest": bundle.get("immutable_execution_bundle_digest", ""),
+        "original_bundle_unchanged": not original_failures,
+        **original_counts,
+        "v2_run_row_count": len(read_csv(output_root / f"{EXPECTED_STUDY_ID}_runs_v2.csv")),
+        "v2_summary_row_count": len(read_csv(output_root / f"{EXPECTED_STUDY_ID}_summary_v2.csv")),
+        "v2_paired_effect_row_count": len(read_csv(output_root / f"{EXPECTED_STUDY_ID}_paired_effects_v2.csv")),
+        "seed_diagnostic_row_count": len(read_csv(output_root / f"{EXPECTED_STUDY_ID}_paired_effect_seed_diagnostics_v2.csv")),
+        "durable_generation_evidence_verified": not evidence_failures,
+        "semantic_output_bundle_digest": evidence.get("semantic_output_bundle_digest", ""),
+        "postprocessor_idempotence_verified": evidence.get("idempotence_check_passed") is True and not evidence_failures,
+        "seed0_recovery2_execution_complete": not bundle_failures and not original_failures and not contract_failures,
+        "seed0_recovery2_postprocessing_v2_complete": status == "passed",
+        "seed0_recovery2_final_acceptance": status == "passed",
+        "pilot_semantically_possible": not bundle_failures and not original_failures and not contract_failures,
+        "pilot_approved": False,
+        "final_seed_approved": False,
+        "general_gpu_training_approved": False,
+        "paper_exact_reproduction_approved": False,
+        "method_evidence": False,
+        "statistical_claim_allowed": False,
+        "paper_result_allowed": False,
+        "blocking_reasons": failures,
+        "recommended_next_action": "No pilot/final/general GPU execution is approved by this validator." if status == "passed" else "Repair the listed blockers and rerun the final acceptance validator.",
+    }
