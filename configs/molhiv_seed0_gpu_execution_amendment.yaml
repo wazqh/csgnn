@@ -1,0 +1,33 @@
+amendment_schema_version: 1
+amendment_status: approved_physical_gpu_only
+amendment_scope: seed0_integration_execution_device_only
+
+base_approval_file: configs/molhiv_seed0_integration_approval.yaml
+base_approval_sha256: 62f6725fd5f6a5de8dcd2b3e78f1e7e91523227ea0fab188d4f314fbda94fb9d
+base_approval_commit: 4f8f9f91e2a126ea1c4ebfb4fc4277c607fa017b
+
+approved_study_id: molhiv_seed0_integration_v3
+approved_protocol: integration_v3
+
+approved_physical_gpu_index: 1
+expected_gpu_name: NVIDIA A100-PCIE-40GB
+logical_cuda_device: cuda:0
+
+automatic_gpu_selection_allowed: false
+gpu_fallback_allowed: false
+cpu_fallback_allowed: false
+
+pilot_approved: false
+final_seed_approved: false
+general_gpu_training_approved: false
+
+preserved_approval_fields:
+  variants: unchanged
+  seed_values: unchanged
+  max_epochs: unchanged
+  optimizer: unchanged
+  batch_size: unchanged
+  caches: unchanged
+  result_roots: unchanged
+  study_and_comparison_ids: unchanged
+  test_policy: unchanged

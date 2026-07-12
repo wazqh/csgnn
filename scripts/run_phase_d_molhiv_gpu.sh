@@ -7,14 +7,24 @@ APPROVAL_FILE="${REPO_ROOT}/configs/molhiv_full_cache_build_approval.yaml"
 APPROVAL_VALIDATOR="${REPO_ROOT}/codes/scripts/validate_molhiv_full_cache_approval.py"
 SEED0_APPROVAL_FILE="${REPO_ROOT}/configs/molhiv_seed0_integration_approval.yaml"
 SEED0_APPROVAL_VALIDATOR="${REPO_ROOT}/codes/scripts/validate_molhiv_seed0_integration_approval.py"
+GPU_AMENDMENT_FILE="${REPO_ROOT}/configs/molhiv_seed0_gpu_execution_amendment.yaml"
+GPU_AMENDMENT_VALIDATOR="${REPO_ROOT}/codes/scripts/validate_molhiv_seed0_gpu_amendment.py"
+APPROVED_PHYSICAL_GPU_INDEX=1
+EXPECTED_GPU_NAME="NVIDIA A100-PCIE-40GB"
+LOGICAL_CUDA_DEVICE="cuda:0"
 MODE="${1:-}"
 if [[ $# -gt 0 ]]; then
   shift
 fi
 
 PREFLIGHT_ONLY=false
+HOST_GPU_PREFLIGHT_ONLY=false
 if [[ "${1:-}" == "--preflight-only" ]]; then
   PREFLIGHT_ONLY=true
+  shift
+fi
+if [[ "${1:-}" == "--host-gpu-preflight-only" ]]; then
+  HOST_GPU_PREFLIGHT_ONLY=true
   shift
 fi
 
@@ -115,6 +125,13 @@ validate_seed0_integration_preflight() {
     --json
 }
 
+validate_gpu_amendment_preflight() {
+  PYTHONPATH="${REPO_ROOT}/codes:${PYTHONPATH:-}" "${PYTHON_BIN}" "${GPU_AMENDMENT_VALIDATOR}" \
+    --amendment "${GPU_AMENDMENT_FILE}" \
+    --preflight-only \
+    --json
+}
+
 require_clean_tracked_worktree() {
   if ! git diff --quiet --no-ext-diff || ! git diff --cached --quiet --no-ext-diff; then
     echo "dirty_tracked_worktree=true" >&2
@@ -131,20 +148,76 @@ print_source_identity() {
   echo "worktree_status=$(git status --short | wc -l)"
 }
 
-run_cuda_preflight() {
-  print_source_identity
+trim_field() {
+  local value="$1"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  printf '%s' "${value}"
+}
+
+host_gpu1_preflight() {
+  validate_seed0_integration_preflight >/dev/null
+  validate_gpu_amendment_preflight >/dev/null
+  local line
+  if ! line="$(nvidia-smi -i "${APPROVED_PHYSICAL_GPU_INDEX}" --query-gpu=uuid,name,memory.used,utilization.gpu --format=csv,noheader,nounits 2>/dev/null)"; then
+    echo "physical_gpu_index=${APPROVED_PHYSICAL_GPU_INDEX}" >&2
+    echo "gpu1_unavailable=true" >&2
+    exit 3
+  fi
+  IFS=',' read -r gpu_uuid gpu_name memory_used utilization <<< "${line}"
+  gpu_uuid="$(trim_field "${gpu_uuid}")"
+  gpu_name="$(trim_field "${gpu_name}")"
+  memory_used="$(trim_field "${memory_used}")"
+  utilization="$(trim_field "${utilization}")"
+  echo "approved_physical_gpu_index=${APPROVED_PHYSICAL_GPU_INDEX}"
+  echo "physical_gpu_index=${APPROVED_PHYSICAL_GPU_INDEX}"
+  echo "physical_gpu_uuid=${gpu_uuid}"
+  echo "physical_gpu_name=${gpu_name}"
+  echo "physical_gpu_memory_used_mib=${memory_used}"
+  echo "physical_gpu_utilization_pct=${utilization}"
+  echo "logical_cuda_device=${LOGICAL_CUDA_DEVICE}"
+  if [[ "${gpu_name}" != "${EXPECTED_GPU_NAME}" ]]; then
+    echo "physical_gpu_name_mismatch=true expected=${EXPECTED_GPU_NAME} observed=${gpu_name}" >&2
+    exit 3
+  fi
+  if (( memory_used >= 5000 || utilization >= 10 )); then
+    echo "gpu1_threshold_rejected=true memory_used_mib=${memory_used} utilization_pct=${utilization}" >&2
+    exit 3
+  fi
+  local proc_lines
+  proc_lines="$(nvidia-smi -i "${APPROVED_PHYSICAL_GPU_INDEX}" --query-compute-apps=pid,used_memory --format=csv,noheader,nounits 2>/dev/null || true)"
+  local current_user
+  current_user="$(id -un)"
+  local foreign_found=false
+  while IFS=',' read -r pid used_memory; do
+    [[ -n "${pid//[[:space:]]/}" ]] || continue
+    pid="$(trim_field "${pid}")"
+    used_memory="$(trim_field "${used_memory}")"
+    local ps_detail owner elapsed command
+    ps_detail="$(ps -o user=,etime=,args= -p "${pid}" 2>/dev/null || true)"
+    owner="$(awk '{print $1}' <<< "${ps_detail}")"
+    elapsed="$(awk '{print $2}' <<< "${ps_detail}")"
+    command="$(cut -d' ' -f3- <<< "${ps_detail}")"
+    if [[ -n "${owner}" && "${owner}" != "${current_user}" ]]; then
+      foreign_found=true
+      echo "foreign_gpu1_process pid=${pid} owner=${owner} used_memory_mib=${used_memory} elapsed=${elapsed} command=${command}" >&2
+    fi
+  done <<< "${proc_lines}"
+  if [[ "${foreign_found}" == true ]]; then
+    exit 3
+  fi
+  echo "foreign_gpu1_compute_processes=[]"
+}
+
+verify_logical_cuda_device() {
   PYTHONPATH="${REPO_ROOT}/codes:${PYTHONPATH:-}" "${PYTHON_BIN}" - <<'PY'
 import getpass
-import json
 import socket
-import subprocess
 import sys
 
 import torch
 
-gpu_index = 0
-mem_threshold = 5000
-util_threshold = 10
+expected_name = "NVIDIA A100-PCIE-40GB"
 
 print(f"pytorch_version={torch.__version__}")
 print(f"torch_cuda_version={torch.version.cuda}")
@@ -152,73 +225,24 @@ if not torch.cuda.is_available():
     print("cuda_available=false", file=sys.stderr)
     raise SystemExit(3)
 print("cuda_available=true")
-torch.cuda.set_device(gpu_index)
-props = torch.cuda.get_device_properties(gpu_index)
-print(f"gpu_index={gpu_index}")
-print(f"gpu_name={props.name}")
-try:
-    free_bytes, total_bytes = torch.cuda.mem_get_info(gpu_index)
-    print(f"gpu_memory_total_mib={total_bytes // (1024 * 1024)}")
-    print(f"gpu_memory_free_mib={free_bytes // (1024 * 1024)}")
-except Exception as exc:
-    print(f"gpu_memory_query_error={exc!r}")
-
-try:
-    gpu_line = subprocess.check_output(
-        [
-            "nvidia-smi",
-            f"--id={gpu_index}",
-            "--query-gpu=memory.used,utilization.gpu",
-            "--format=csv,noheader,nounits",
-        ],
-        text=True,
-    ).strip()
-    mem_used, util = [int(part.strip()) for part in gpu_line.split(",")]
-    print(f"gpu_memory_used_mib={mem_used}")
-    print(f"gpu_utilization_pct={util}")
-    if mem_used >= mem_threshold or util >= util_threshold:
-        print(
-            f"gpu0_threshold_rejected=true memory_used_mib={mem_used} utilization_pct={util}",
-            file=sys.stderr,
-        )
-        raise SystemExit(3)
-    proc_lines = subprocess.check_output(
-        [
-            "nvidia-smi",
-            f"--id={gpu_index}",
-            "--query-compute-apps=pid,used_memory",
-            "--format=csv,noheader,nounits",
-        ],
-        text=True,
-    ).strip().splitlines()
-except FileNotFoundError:
-    print("nvidia_smi_missing=true", file=sys.stderr)
+device_count = torch.cuda.device_count()
+current_device = torch.cuda.current_device()
+name = torch.cuda.get_device_name(0) if device_count else ""
+print(f"torch_cuda_device_count={device_count}")
+print(f"torch_cuda_current_device={current_device}")
+print(f"torch_cuda_device_name_0={name}")
+print("logical_cuda_device=cuda:0")
+if device_count != 1:
+    print(f"cuda_device_count_mismatch=true observed={device_count}", file=sys.stderr)
     raise SystemExit(3)
-
-current_user = getpass.getuser()
-foreign = []
-for line in proc_lines:
-    if not line.strip():
-        continue
-    pid_text, mem_text = [part.strip() for part in line.split(",", 1)]
-    pid = int(pid_text)
-    ps = subprocess.run(
-        ["ps", "-o", "user=,etime=,args=", "-p", str(pid)],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    detail = ps.stdout.strip()
-    user = detail.split(None, 1)[0] if detail else ""
-    record = {"pid": pid, "used_memory_mib": int(mem_text), "detail": detail}
-    if user and user != current_user:
-        foreign.append(record)
-if foreign:
-    print("foreign_gpu0_compute_processes=" + json.dumps(foreign, sort_keys=True), file=sys.stderr)
+if current_device != 0:
+    print(f"cuda_current_device_mismatch=true observed={current_device}", file=sys.stderr)
     raise SystemExit(3)
-print("foreign_gpu0_compute_processes=[]")
+if name != expected_name:
+    print(f"cuda_device_name_mismatch=true expected={expected_name} observed={name}", file=sys.stderr)
+    raise SystemExit(3)
 print(f"hostname={socket.gethostname()}")
-print(f"user={current_user}")
+print(f"user={getpass.getuser()}")
 PY
 }
 
@@ -231,13 +255,16 @@ run_seed0_variant() {
   local path_radius="$2"
   local cycle_radius="$3"
   local scientific_label="$4"
-  run_molhiv_gpu --track unified_cem --variant "${variant}" --study_id molhiv_seed0_integration_v3 --comparison_group_id molhiv_seed0_integration_v3 --treatment_axis variant --backbone GINE --protocol_override integration_v3 --integration_only --exclude_from_performance_claims --test_descriptive_only --expected_run_count 3 --scientific_label "${scientific_label}" --require_complete_cache --cache_schema_version 3 --cache_scope full_dataset --seeds 0 --epochs 1 --checkpoint_every 1 --skip_completed --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --early_stopping_patience 10 --path_radius "${path_radius}" --cycle_radius "${cycle_radius}" --device cuda --data_root "${REPO_ROOT}/datasets/ogb" --save_dir "${REPO_ROOT}/results/molhiv/integration_v3_seed0" --log_dir "${REPO_ROOT}/logs/molhiv/integration_v3_seed0" --cache_root "${REPO_ROOT}/cache/molhiv/prepared_v3" --progress_every 1000
+  run_molhiv_gpu --track unified_cem --variant "${variant}" --study_id molhiv_seed0_integration_v3 --comparison_group_id molhiv_seed0_integration_v3 --treatment_axis variant --backbone GINE --protocol_override integration_v3 --integration_only --exclude_from_performance_claims --test_descriptive_only --expected_run_count 3 --scientific_label "${scientific_label}" --require_complete_cache --cache_schema_version 3 --cache_scope full_dataset --seeds 0 --epochs 1 --checkpoint_every 1 --skip_completed --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --early_stopping_patience 10 --path_radius "${path_radius}" --cycle_radius "${cycle_radius}" --device cuda --approved_physical_gpu_index "${APPROVED_PHYSICAL_GPU_INDEX}" --physical_gpu_index "${APPROVED_PHYSICAL_GPU_INDEX}" --logical_cuda_index 0 --cuda_visible_devices "${CUDA_VISIBLE_DEVICES}" --gpu_execution_amendment_sha256 "${GPU_EXECUTION_AMENDMENT_SHA256}" --gpu_execution_amendment_status validated --data_root "${REPO_ROOT}/datasets/ogb" --save_dir "${REPO_ROOT}/results/molhiv/integration_v3_seed0" --log_dir "${REPO_ROOT}/logs/molhiv/integration_v3_seed0" --cache_root "${REPO_ROOT}/cache/molhiv/prepared_v3" --progress_every 1000
 }
 
 run_seed0_integration() {
   if [[ "${PREFLIGHT_ONLY}" == true ]]; then
     validate_seed0_integration_preflight
+    validate_gpu_amendment_preflight
     cat <<'EOF'
+physical_gpu_index=1
+logical_cuda_device=cuda:0
 matrix_variant=base seed=0 epochs=1 path_radius_K=3 cycle_radius_R=6
 matrix_variant=corrected_full_cem_K3_R6 seed=0 epochs=1 path_radius_K=3 cycle_radius_R=6
 matrix_variant=reconstruction_gine_cc_lenbin_R11 seed=0 epochs=1 path_radius_K=3 cycle_radius_R=11
@@ -248,10 +275,23 @@ learning_curve_path=results/molhiv/learning_curves/integration_v3_seed0_learning
 EOF
     exit 0
   fi
+  if [[ "${HOST_GPU_PREFLIGHT_ONLY}" == true ]]; then
+    host_gpu1_preflight
+    exit 0
+  fi
   validate_seed0_integration_preflight >/dev/null
+  validate_gpu_amendment_preflight >/dev/null
   require_clean_tracked_worktree
   print_source_identity
-  run_cuda_preflight
+  host_gpu1_preflight
+  export CUDA_DEVICE_ORDER=PCI_BUS_ID
+  export CUDA_VISIBLE_DEVICES="${APPROVED_PHYSICAL_GPU_INDEX}"
+  export GPU_EXECUTION_AMENDMENT_SHA256
+  GPU_EXECUTION_AMENDMENT_SHA256="$(sha256sum "${GPU_AMENDMENT_FILE}" | awk '{print $1}')"
+  echo "CUDA_DEVICE_ORDER=${CUDA_DEVICE_ORDER}"
+  echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES}"
+  echo "logical_cuda_device=${LOGICAL_CUDA_DEVICE}"
+  verify_logical_cuda_device
   run_seed0_variant "base" 3 6 "current_gine_control"
   run_seed0_variant "corrected_full_cem_K3_R6" 3 6 "corrected_current_evaluation"
   run_seed0_variant "reconstruction_gine_cc_lenbin_R11" 3 11 "explicit_nonexact_reconstruction"

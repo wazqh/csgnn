@@ -110,6 +110,8 @@ RUN_FIELDS = [
     "peak_gpu_mem_mb", "peak_cpu_mem_mb", "cache_hit", "cache_miss",
     "edge_index_preserved", "edge_attr_preserved",
     "device", "git_commit", "git_tree_hash", "worktree_dirty", "source_state_digest",
+    "approved_physical_gpu_index", "physical_gpu_index", "logical_cuda_index",
+    "cuda_visible_devices", "gpu_execution_amendment_sha256", "gpu_execution_amendment_status",
     "training_config_hash", "code_identity_hash", "run_identity_hash", "config_hash",
     "checkpoint_dir", "best_checkpoint_sha256", "last_checkpoint_sha256",
     "epochs_run", "last_completed_epoch", "early_stopped", "stop_reason",
@@ -334,7 +336,7 @@ def structural_identity_config(args: argparse.Namespace, contract: MolHIVVariant
 def canonical_training_config(args: argparse.Namespace, contract: MolHIVVariantContract, *, protocol: str) -> dict[str, Any]:
     structural = structural_identity_config(args, contract)
     sizes = _split_size_config(args)
-    return {
+    config = {
         "schemas": {
             "runner_schema_version": MOLHIV_RUNNER_SCHEMA_VERSION,
             "model_schema_version": MOLHIV_MODEL_SCHEMA_VERSION,
@@ -392,6 +394,16 @@ def canonical_training_config(args: argparse.Namespace, contract: MolHIVVariantC
             "amp": False,
         },
     }
+    if getattr(args, "gpu_execution_amendment_sha256", ""):
+        config["execution_device"] = {
+            "approved_physical_gpu_index": int(args.approved_physical_gpu_index),
+            "physical_gpu_index": int(args.physical_gpu_index),
+            "logical_cuda_index": int(args.logical_cuda_index),
+            "cuda_visible_devices": str(args.cuda_visible_devices),
+            "gpu_execution_amendment_sha256": str(args.gpu_execution_amendment_sha256),
+            "gpu_execution_amendment_status": str(args.gpu_execution_amendment_status),
+        }
+    return config
 
 
 def source_identity_for_args(args: argparse.Namespace) -> MolHIVSourceIdentity:
@@ -3938,6 +3950,12 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "git_tree_hash": run_identity.source.git_tree_hash,
             "worktree_dirty": run_identity.source.worktree_dirty,
             "source_state_digest": run_identity.source.source_state_digest,
+            "approved_physical_gpu_index": getattr(args, "approved_physical_gpu_index", ""),
+            "physical_gpu_index": getattr(args, "physical_gpu_index", ""),
+            "logical_cuda_index": getattr(args, "logical_cuda_index", ""),
+            "cuda_visible_devices": getattr(args, "cuda_visible_devices", ""),
+            "gpu_execution_amendment_sha256": getattr(args, "gpu_execution_amendment_sha256", ""),
+            "gpu_execution_amendment_status": getattr(args, "gpu_execution_amendment_status", ""),
             "training_config_hash": cfg_hash,
             "code_identity_hash": code_hash,
             "run_identity_hash": run_identity.run_identity_hash,
@@ -4461,6 +4479,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--test_descriptive_only", action="store_true")
     parser.add_argument("--scientific_label", default="")
     parser.add_argument("--paper_reproduction", action="store_true")
+    parser.add_argument("--approved_physical_gpu_index", default="")
+    parser.add_argument("--physical_gpu_index", default="")
+    parser.add_argument("--logical_cuda_index", default="")
+    parser.add_argument("--cuda_visible_devices", default="")
+    parser.add_argument("--gpu_execution_amendment_sha256", default="")
+    parser.add_argument("--gpu_execution_amendment_status", default="")
     parser.add_argument("--allow_dirty_worktree", action="store_true", help="Development smoke only; prohibited for official/full performance protocols.")
     parser.add_argument("--limit_graphs", type=int, default=None)
     parser.add_argument("--save_dir", default=str(REPO_ROOT / "results" / "molhiv" / "pilot"))

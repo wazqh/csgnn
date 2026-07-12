@@ -55,7 +55,9 @@ The enabled shell mode is:
 bash scripts/run_phase_d_molhiv_gpu.sh integration-seed0-v3
 ```
 
-Actual execution requires CUDA and refuses CPU fallback. Before dataset/model construction, the mode validates this approval, validates the cache prerequisites, requires a clean tracked worktree, prints source identity, checks GPU 0 memory/utilization against the existing thresholds from `scripts/watch_gpu0.sh`, and rejects foreign GPU 0 compute processes without waiting or killing anything.
+Actual execution requires CUDA and refuses CPU fallback. Before dataset/model construction, the mode validates this approval, validates the cache prerequisites, requires a clean tracked worktree, and prints source identity.
+
+D.9A.1 adds a separate execution-device amendment in `configs/molhiv_seed0_gpu_execution_amendment.yaml`. Under that amendment, the same `integration-seed0-v3` matrix is approved for physical GPU 1 only, exposed to Python as logical `cuda:0` by `CUDA_VISIBLE_DEVICES=1`. The scientific matrix and all training/cache/result settings remain unchanged.
 
 The `--preflight-only` path validates approvals and caches and prints the matrix without requiring CUDA, loading the dataset, constructing models, writing checkpoints/results, or training.
 

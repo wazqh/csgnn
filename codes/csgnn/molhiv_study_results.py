@@ -124,6 +124,8 @@ COST_MANIFEST_FIELDS = [
     "estimated_gpu_hours", "command", "created_at",
     "run_identity_hash", "variant", "seed", "epochs_run", "wall_time_sec", "train_time_sec",
     "eval_time_sec", "inference_time_sec", "peak_gpu_mem_mb", "cache_state", "result_row_sha256", "completed_at",
+    "approved_physical_gpu_index", "physical_gpu_index", "logical_cuda_index",
+    "cuda_visible_devices", "gpu_execution_amendment_sha256", "gpu_execution_amendment_status",
     "completed_run_count", "failed_run_count", "skipped_completed_count",
     "actual_total_wall_time_sec", "actual_gpu_hours", "result_path", "summary_path",
     "paired_effect_path", "learning_curve_path",
@@ -708,6 +710,12 @@ def actual_cost_records(
                 "peak_gpu_mem_mb": row.get("peak_gpu_mem_mb", ""),
                 "cache_state": row.get("cache_state", ""),
                 "result_row_sha256": row.get("result_row_sha256", row.get("final_run_row_sha256", "")),
+                "approved_physical_gpu_index": row.get("approved_physical_gpu_index", ""),
+                "physical_gpu_index": row.get("physical_gpu_index", ""),
+                "logical_cuda_index": row.get("logical_cuda_index", ""),
+                "cuda_visible_devices": row.get("cuda_visible_devices", ""),
+                "gpu_execution_amendment_sha256": row.get("gpu_execution_amendment_sha256", ""),
+                "gpu_execution_amendment_status": row.get("gpu_execution_amendment_status", ""),
                 "completed_at": datetime.now().isoformat(timespec="seconds"),
             })
             records.append(record)

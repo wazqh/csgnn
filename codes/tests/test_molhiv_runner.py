@@ -199,6 +199,32 @@ def test_training_hash_excludes_runtime_seed_resume_and_skip_but_includes_versio
         molhiv.MOLHIV_MODEL_SCHEMA_VERSION = original
 
 
+def test_gpu_execution_amendment_enters_training_identity():
+    base = molhiv.training_config_hash(_identity_args())
+    gpu1 = molhiv.training_config_hash(
+        _identity_args(
+            approved_physical_gpu_index=1,
+            physical_gpu_index=1,
+            logical_cuda_index=0,
+            cuda_visible_devices="1",
+            gpu_execution_amendment_sha256="amendment-sha",
+            gpu_execution_amendment_status="validated",
+        )
+    )
+    gpu2 = molhiv.training_config_hash(
+        _identity_args(
+            approved_physical_gpu_index=2,
+            physical_gpu_index=2,
+            logical_cuda_index=0,
+            cuda_visible_devices="2",
+            gpu_execution_amendment_sha256="amendment-sha",
+            gpu_execution_amendment_status="validated",
+        )
+    )
+    assert gpu1 != base
+    assert gpu2 != gpu1
+
+
 def test_code_and_run_hashes_change_for_source_or_seed():
     source_a = MolHIVSourceIdentity("commit", "tree_a", False, "digest_a")
     source_b = MolHIVSourceIdentity("commit", "tree_b", False, "digest_b")
