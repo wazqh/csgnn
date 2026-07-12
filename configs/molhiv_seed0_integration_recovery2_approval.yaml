@@ -1,0 +1,103 @@
+approval_schema_version: 1
+approval_status: approved_postprocessing_recovery_only
+approval_scope: exact_three_run_recovery2_matrix_only
+
+original_approval_file: configs/molhiv_seed0_integration_approval.yaml
+original_approval_sha256: 62f6725fd5f6a5de8dcd2b3e78f1e7e91523227ea0fab188d4f314fbda94fb9d
+
+gpu_amendment_file: configs/molhiv_seed0_gpu_execution_amendment.yaml
+gpu_amendment_sha256: 8b09cbb530bf9665509b830eabb8f1cdb43b96d14d0bb6e3371ba3ba1ec7501d
+
+recovery1_approval_file: configs/molhiv_seed0_integration_recovery_approval.yaml
+recovery1_approval_sha256: ee7d96b6828be977cb9f49b5a05b61131b5aa5d15df71acc1923ea9f5ba48c53
+
+recovery1_failed_postprocessing_audit_path: results/molhiv/integration_v3_seed0_recovery1/failed_postprocessing_attempt_7434df5_audit.json
+recovery1_failed_postprocessing_audit_sha256: 5d2c6f9ea76b1c42eeca64933a03e1ce5dbb9ad7b98515a10b945428e70c1b77
+recovery1_failed_postprocessing_inventory_path: results/molhiv/integration_v3_seed0_recovery1/failed_postprocessing_attempt_7434df5_inventory.csv
+recovery1_failed_postprocessing_inventory_sha256: ab2b6bfba568bb8a07a492f79569aad3edf7b2120098835acb18352fb2b6ab4f
+
+pairing_repair_parent_commit: 7434df5572894b05157915c1ca951d3d5d487290
+pairing_repair_parent_tree: af779cca702e35ec21530edd4c05e873794584a4
+
+superseded_study_id: molhiv_seed0_integration_v3_recovery1
+superseded_attempt_status: failed_partial_postprocessing
+superseded_attempt_reusable: false
+
+recovery_study_id: molhiv_seed0_integration_v3_recovery2
+recovery_comparison_group_id: molhiv_seed0_integration_v3_recovery2
+recovery_protocol: integration_v3_recovery2
+recovery_attempt_id: recovery2
+
+approved_variants:
+  - base
+  - corrected_full_cem_K3_R6
+  - reconstruction_gine_cc_lenbin_R11
+approved_seed_values: [0]
+max_epochs: 1
+
+required_physical_gpu_index: 1
+logical_cuda_device: cuda:0
+required_cuda_visible_devices: "1"
+required_cublas_workspace_config: ":4096:8"
+cuda_determinism_policy: torch_deterministic_algorithms_cublas_workspace_config
+
+result_root: results/molhiv/integration_v3_seed0_recovery2/
+log_root: logs/molhiv/integration_v3_seed0_recovery2/
+checkpoint_root: results/molhiv/integration_v3_seed0_recovery2/checkpoints/
+learning_curve_path: results/molhiv/learning_curves/integration_v3_seed0_recovery2_learning_curves.csv
+
+integration_only: true
+exclude_from_final_summary: true
+exclude_from_performance_claims: true
+decision_allowed: false
+paper_reproduction: false
+
+pilot_approved: false
+final_seed_approved: false
+general_gpu_training_approved: false
+
+comparison_contract:
+  treatment_axis: variant
+  contract_id: variant_treatment_gine_v1
+  required_backbone: GINE
+  invariant_hash_field: comparison_invariant_hash
+  control_variant: base
+  treatment_variants:
+    - corrected_full_cem_K3_R6
+    - reconstruction_gine_cc_lenbin_R11
+
+locked_training_settings:
+  hidden_dim: 64
+  num_gine_layers: 3
+  dropout: 0.0
+  batch_size: 32
+  optimizer: Adam
+  learning_rate: 0.001
+  weight_decay: 0.0
+  scheduler: null
+  gradient_clipping: null
+  loss: BCEWithLogitsLoss
+  class_weighting: null
+  dataloader_worker_count: 0
+  deterministic_settings: set_seed
+  precision: float32
+  amp_policy: disabled
+  pooling_readout: global_mean_pool
+  atom_encoder: true
+  bond_encoder: true
+
+validated_full_caches:
+  corrected_full_cem_K3_R6:
+    route_id: corrected_current_k3r6_v3
+    preprocessing_id: bfs_exact_hops_2_3__cc_len3_6_binary_logcount
+    config_hash: bf54ae7e5938d1708093e7c098f5aa145e5f7e672879664259b0914e4771306c
+    cache_root: /data3/qhu/CSGNN/cache/molhiv/prepared_v3/bfs_exact_hops_2_3__cc_len3_6_binary_logcount/bf54ae7e5938d1708093e7c098f5aa145e5f7e672879664259b0914e4771306c
+    root_content_digest: fea4abeb95de79d657280cf81a0277f262a5aae8f869a7404cd33098f732a5a8
+    artifact_count: 41127
+  reconstruction_gine_cc_lenbin_R11:
+    route_id: reconstruction_gine_cc_r11_v3
+    preprocessing_id: path_none__cc_len4_11_binary
+    config_hash: e4157974ffdfe202dce1445509d0e2a9bf09607b70e055a2de5a088b22bb7e17
+    cache_root: /data3/qhu/CSGNN/cache/molhiv/prepared_v3/path_none__cc_len4_11_binary/e4157974ffdfe202dce1445509d0e2a9bf09607b70e055a2de5a088b22bb7e17
+    root_content_digest: 70a7fbccd263eb8c825e53f491ebc432740c7868fd7fee0d43f11b812ea97929
+    artifact_count: 41127

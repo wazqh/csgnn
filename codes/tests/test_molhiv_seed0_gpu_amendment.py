@@ -42,7 +42,7 @@ def _run_with_fake_host_tools(nvidia_smi: str, ps_script: str | None = None):
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), "integration-seed0-v3-recovery1", "--host-gpu-preflight-only"],
+        ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), "integration-seed0-v3-recovery2", "--host-gpu-preflight-only"],
         cwd=str(ROOT),
         text=True,
         capture_output=True,
@@ -138,7 +138,7 @@ def test_preflight_only_does_not_invoke_nvidia_smi_or_cuda():
         env = dict(os.environ)
         env["PATH"] = f"{bin_dir}:{env['PATH']}"
         result = subprocess.run(
-            ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), "integration-seed0-v3-recovery1", "--preflight-only"],
+            ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), "integration-seed0-v3-recovery2", "--preflight-only"],
             cwd=str(ROOT),
             text=True,
             capture_output=True,

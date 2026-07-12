@@ -265,8 +265,10 @@ def test_recovery_mode_enabled_and_original_mode_superseded():
     )
     rows = {row["mode"]: row for row in __import__("json").loads(result.stdout)}
     assert rows["integration-seed0-v3"]["enabled"] is False
-    assert rows["integration-seed0-v3"]["replacement"] == "integration-seed0-v3-recovery1"
-    assert rows["integration-seed0-v3-recovery1"]["mode_class"] == "ENABLED_INTEGRATION_RECOVERY"
+    assert rows["integration-seed0-v3"]["replacement"] == "integration-seed0-v3-recovery2"
+    assert rows["integration-seed0-v3-recovery1"]["enabled"] is False
+    assert rows["integration-seed0-v3-recovery1"]["replacement"] == "integration-seed0-v3-recovery2"
+    assert rows["integration-seed0-v3-recovery2"]["mode_class"] == "ENABLED_INTEGRATION_RECOVERY"
 
 
 def test_route_specific_pilot_final_modes_remain_disabled_and_no_cpu_fallback():
@@ -284,6 +286,18 @@ def test_recovery_roots_are_isolated_from_failed_attempt():
     assert payload["result_root"] != "results/molhiv/integration_v3_seed0/"
     assert payload["log_root"] != "logs/molhiv/integration_v3_seed0/"
     assert payload["learning_curve_path"] != "results/molhiv/learning_curves/integration_v3_seed0_learning_curves.csv"
+
+
+def test_recovery1_shell_mode_is_superseded_exit_code_3():
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), "integration-seed0-v3-recovery1"],
+        cwd=str(ROOT),
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 3
+    assert "failed partial postprocessing attempt preserved" in result.stderr
+    assert "superseded by integration-seed0-v3-recovery2" in result.stderr
 
 
 def test_preflight_identity_rows_have_required_fields_and_no_cuda_or_model_side_effects():

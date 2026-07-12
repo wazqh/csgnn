@@ -2424,6 +2424,162 @@ def test_paired_effects_require_explicit_metric_and_validate_invariants():
         raise AssertionError("decision helper must reject test effects")
 
 
+def test_variant_treatment_comparison_contract_classifies_model_family_and_backbone():
+    spec = study_results.MolHIVComparisonSpec("variant")
+    assert study_results.comparison_field_classification("model_family", spec) == "treatment"
+    assert study_results.comparison_field_classification("backbone", spec) == "invariant"
+    assert study_results.comparison_field_classification("backbone_implementation", spec) == "invariant"
+
+
+def test_variant_treatment_pairing_allows_declared_model_family_differences():
+    spec = study_results.MolHIVComparisonSpec("variant")
+    rows = [
+        _summary_row("integration_v3_recovery2", variant="base", canonical_variant="base", model_family="current_gine", run_identity_hash="base-run"),
+        _summary_row(
+            "integration_v3_recovery2",
+            variant="corrected_full_cem_K3_R6",
+            canonical_variant="corrected_full_cem",
+            model_family="corrected_gine",
+            training_config_hash="hash-corrected",
+            run_identity_hash="corrected-run",
+            structural_config_hash="structure-corrected",
+            preprocessing_id="v3-corrected",
+            path_support_semantics="bfs_exact_hops_2_to_K",
+            path_hop_start=2,
+            path_hop_end=3,
+            cc_encoding="cycle_length_3_to_R_binary_logcount",
+            cc_length_bins="3|4|5|6",
+            cc_channels="binary|log1p_count",
+        ),
+        _summary_row(
+            "integration_v3_recovery2",
+            variant="reconstruction_gine_cc_lenbin_R11",
+            canonical_variant="reconstruction_gine_cc_lenbin_R11",
+            model_family="reconstruction_gine",
+            training_config_hash="hash-reconstruction",
+            run_identity_hash="reconstruction-run",
+            structural_config_hash="structure-reconstruction",
+            preprocessing_id="v3-reconstruction",
+            cc_encoding="cycle_length_4_to_11_binary",
+            cc_length_bins="4|5|6|7|8|9|10|11",
+            cc_channels="binary",
+        ),
+    ]
+    corrected = paired_delta_ci(
+        rows,
+        treatment_variant="corrected_full_cem_K3_R6",
+        control_variant="base",
+        metric_field="valid_value",
+        study_id="study-v2",
+        comparison_group_id="group-v2",
+        comparison_spec=spec,
+    )
+    reconstruction = paired_delta_ci(
+        rows,
+        treatment_variant="reconstruction_gine_cc_lenbin_R11",
+        control_variant="base",
+        metric_field="test_value",
+        study_id="study-v2",
+        comparison_group_id="group-v2",
+        comparison_spec=spec,
+    )
+    assert corrected["valid_paired_n"] == 1
+    assert reconstruction["test_descriptive_paired_n"] == 1
+    effects = study_results.paired_effect_rows(rows, spec)
+    aggregate_treatments = {
+        row["treatment_variant"]
+        for row in effects
+        if row["row_type"] == "aggregate" and row["metric"] == "valid_value"
+    }
+    assert aggregate_treatments == {"corrected_full_cem_K3_R6", "reconstruction_gine_cc_lenbin_R11"}
+
+
+def test_variant_treatment_invariant_mismatches_fail_closed():
+    spec = study_results.MolHIVComparisonSpec("variant")
+    base = _summary_row("integration_v3_recovery2", variant="base", canonical_variant="base", run_identity_hash="base-inv")
+    treatment = _summary_row(
+        "integration_v3_recovery2",
+        variant="corrected_full_cem_K3_R6",
+        canonical_variant="corrected_full_cem",
+        model_family="corrected_gine",
+        training_config_hash="hash-corrected-inv",
+        run_identity_hash="corrected-inv",
+    )
+    for field, value, text in (
+        ("backbone", "GIN", "backbone"),
+        ("hidden_dim", 128, "hidden_dim"),
+        ("optimizer", "SGD", "optimizer"),
+        ("split_protocol", "other_split", "split_protocol"),
+        ("selection_metric", "test_rocauc", "selection_metric"),
+        ("cublas_workspace_config", ":16:8", "cublas_workspace_config"),
+    ):
+        rows = [dict(base), dict(treatment, **{field: value})]
+        try:
+            paired_delta_ci(
+                rows,
+                treatment_variant="corrected_full_cem_K3_R6",
+                control_variant="base",
+                metric_field="valid_value",
+                study_id="study-v2",
+                comparison_group_id="group-v2",
+                comparison_spec=spec,
+            )
+        except ValueError as exc:
+            assert text in str(exc)
+        else:
+            raise AssertionError(f"{field} mismatch should fail")
+
+    unknown = [dict(base), dict(treatment, unclassified_new_field="different")]
+    try:
+        paired_delta_ci(
+            unknown,
+            treatment_variant="corrected_full_cem_K3_R6",
+            control_variant="base",
+            metric_field="valid_value",
+            study_id="study-v2",
+            comparison_group_id="group-v2",
+            comparison_spec=spec,
+        )
+    except ValueError as exc:
+        assert "unclassified_new_field" in str(exc)
+        assert "unclassified mismatch" in str(exc)
+    else:
+        raise AssertionError("unknown mismatched fields must fail closed")
+
+
+def test_comparison_invariant_hash_ignores_treatment_but_tracks_shared_training():
+    spec = study_results.MolHIVComparisonSpec("variant")
+    base = _summary_row("integration_v3_recovery2", variant="base", canonical_variant="base", run_identity_hash="hash-base")
+    corrected = _summary_row(
+        "integration_v3_recovery2",
+        variant="corrected_full_cem_K3_R6",
+        canonical_variant="corrected_full_cem",
+        model_family="corrected_gine",
+        training_config_hash="hash-corrected",
+        run_identity_hash="hash-corrected-run",
+        structural_config_hash="structure-corrected",
+        preprocessing_id="v3-corrected",
+        path_support_semantics="bfs_exact_hops_2_to_K",
+    )
+    reconstruction = _summary_row(
+        "integration_v3_recovery2",
+        variant="reconstruction_gine_cc_lenbin_R11",
+        canonical_variant="reconstruction_gine_cc_lenbin_R11",
+        model_family="reconstruction_gine",
+        training_config_hash="hash-reconstruction",
+        run_identity_hash="hash-reconstruction-run",
+        structural_config_hash="structure-reconstruction",
+        preprocessing_id="v3-reconstruction",
+    )
+    hashes = {study_results.comparison_invariant_hash(row, spec) for row in (base, corrected, reconstruction)}
+    assert len(hashes) == 1
+    treatment_changed = dict(corrected, structural_config_hash="other-structure", model_family="other_family")
+    assert study_results.comparison_invariant_hash(treatment_changed, spec) == next(iter(hashes))
+    shared_changed = dict(corrected, hidden_dim=128)
+    assert study_results.comparison_invariant_hash(shared_changed, spec) != next(iter(hashes))
+    assert len({base["run_identity_hash"], corrected["run_identity_hash"], reconstruction["run_identity_hash"]}) == 3
+
+
 def test_run_row_merge_uses_run_identity_and_preserves_skip_metrics():
     row = _summary_row("pilot", run_identity_hash="run-merge", valid_value=0.6, test_value=0.7)
     assert study_results.merge_run_rows_by_identity([row, dict(row)]) == [row]
@@ -2627,6 +2783,7 @@ def test_describe_modes_json_has_every_registered_mode_exactly_once():
         "preflight-reconstruction-r11-v3",
         "integration-seed0-v3",
         "integration-seed0-v3-recovery1",
+        "integration-seed0-v3-recovery2",
         "legacy-smoke",
         "molhiv-parity-integration-seed0",
         "molhiv-parity-pilot-seeds012",
@@ -2651,12 +2808,13 @@ def test_describe_modes_json_has_every_registered_mode_exactly_once():
         "FUTURE_GATED",
         "ENABLED_INTEGRATION",
         "SUPERSEDED_FAILED_PARTIAL",
+        "SUPERSEDED_FAILED_PARTIAL_POSTPROCESSING",
         "ENABLED_INTEGRATION_RECOVERY",
     }
     assert all(row["mode_class"] in allowed_classes for row in rows)
     assert not any(row["mode_class"] == "ENABLED_PERFORMANCE" for row in rows)
     cuda_enabled = [row for row in rows if row["enabled"] and row["device"] == "cuda"]
-    assert [row["mode"] for row in cuda_enabled] == ["integration-seed0-v3-recovery1"]
+    assert [row["mode"] for row in cuda_enabled] == ["integration-seed0-v3-recovery2"]
 
 
 def test_describe_alias_matches_describe_modes():
@@ -2763,9 +2921,9 @@ def test_no_successful_shell_mode_is_enabled_performance():
     enabled = [row for row in rows if row["enabled"]]
     assert enabled
     training_enabled = [row for row in enabled if row["training"]]
-    assert [row["mode"] for row in training_enabled] == ["integration-seed0-v3-recovery1"]
+    assert [row["mode"] for row in training_enabled] == ["integration-seed0-v3-recovery2"]
     assert all(row["mode_class"] != "ENABLED_PERFORMANCE" for row in enabled)
-    assert all(row["device"] == "cpu" or row["mode"] == "integration-seed0-v3-recovery1" for row in enabled)
+    assert all(row["device"] == "cpu" or row["mode"] == "integration-seed0-v3-recovery2" for row in enabled)
 
 
 def test_full_cache_modes_are_enabled_cpu_only_cache_only_and_not_cuda_preflight():

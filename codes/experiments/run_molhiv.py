@@ -116,6 +116,7 @@ RUN_FIELDS = [
     "approved_physical_gpu_index", "physical_gpu_index", "logical_cuda_index",
     "cuda_visible_devices", "gpu_execution_amendment_sha256", "gpu_execution_amendment_status",
     "cublas_workspace_config", "cuda_determinism_policy", "cuda_determinism_environment_validated",
+    "comparison_invariant_config", "comparison_invariant_hash",
     "training_config_hash", "code_identity_hash", "run_identity_hash", "config_hash",
     "checkpoint_dir", "best_checkpoint_sha256", "last_checkpoint_sha256",
     "epochs_run", "last_completed_epoch", "early_stopped", "stop_reason",
@@ -4031,6 +4032,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             **semantics_meta,
             **split_meta,
         }
+        study_results.attach_comparison_invariant(row, study_results.MolHIVComparisonSpec(args.treatment_axis))
         row_sha = final_row_checksum(row)
         update_finalization(ckpt_dir, {
             "test_status": "row_committed",
@@ -4450,6 +4452,8 @@ def learning_curve_path(args: argparse.Namespace, runs_path: Path) -> Path:
         name = "integration_v3_seed0_learning_curves.csv"
     elif getattr(args, "integration_only", False) and getattr(args, "study_id", "") == "molhiv_seed0_integration_v3_recovery1":
         name = "integration_v3_seed0_recovery1_learning_curves.csv"
+    elif getattr(args, "integration_only", False) and getattr(args, "study_id", "") == "molhiv_seed0_integration_v3_recovery2":
+        name = "integration_v3_seed0_recovery2_learning_curves.csv"
     elif args.convergence_pilot:
         name = f"{Path(args.save_dir).name}_learning_curves.csv"
     else:
@@ -4500,7 +4504,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--integration_smoke", action="store_true")
     parser.add_argument("--convergence_pilot", action="store_true")
     parser.add_argument("--convergence_protocol", default="")
-    parser.add_argument("--protocol_override", choices=["integration_v3", "integration_v3_recovery1"], default="")
+    parser.add_argument("--protocol_override", choices=["integration_v3", "integration_v3_recovery1", "integration_v3_recovery2"], default="")
     parser.add_argument("--final_run", action="store_true")
     parser.add_argument("--early_stopping_patience", type=int, default=0)
     parser.add_argument("--dry_run", action="store_true")

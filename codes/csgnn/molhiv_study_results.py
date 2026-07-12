@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import csv
+import json
 import math
 import statistics
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
+
+from csgnn.molhiv_run_identity import canonical_json_hash
 
 
 NOT_APPLICABLE = "not_applicable"
@@ -22,6 +25,7 @@ PERFORMANCE_PROTOCOLS = frozenset({
     "reconstruction_pilot_v3",
     "integration_v3",
     "integration_v3_recovery1",
+    "integration_v3_recovery2",
     "final",
     "official_ogb_split",
 })
@@ -37,10 +41,13 @@ class MolHIVStudyIdentity:
 @dataclass(frozen=True)
 class MolHIVComparisonSpec:
     treatment_axis: str = "variant"
+    contract_id: str = "variant_treatment_gine_v1"
 
     def __post_init__(self) -> None:
         if self.treatment_axis not in ALLOWED_TREATMENT_AXES:
             raise ValueError(f"Unsupported MolHIV treatment_axis: {self.treatment_axis}")
+        if self.treatment_axis == "variant" and self.contract_id != "variant_treatment_gine_v1":
+            raise ValueError(f"Unsupported MolHIV variant comparison contract: {self.contract_id}")
 
 
 @dataclass(frozen=True)
@@ -87,7 +94,8 @@ SUMMARY_GROUP_FIELDS = [
     "scheduler", "gradient_clipping", "loss", "class_weighting",
     "selection_metric", "checkpoint_selection_split", "test_evaluation_policy", "test_used_for_configuration_selection",
     "deterministic_flags", "cublas_workspace_config", "cuda_determinism_policy",
-    "cuda_determinism_environment_validated", "precision", "amp_mode", "training_config_hash",
+    "cuda_determinism_environment_validated", "precision", "amp_mode",
+    "comparison_invariant_hash", "training_config_hash",
 ]
 
 SUMMARY_FIELDS = SUMMARY_GROUP_FIELDS + [
@@ -105,6 +113,7 @@ PAIRED_EFFECT_FIELDS = [
     "row_type", "study_id", "comparison_group_id", "protocol", "treatment_axis", "metric",
     "treatment_variant", "control_variant", "seed",
     "treatment_value", "control_value", "delta",
+    "comparison_invariant_hash",
     "code_identity_hash", "runner_schema_version", "model_schema_version",
     "comparison_validation_status", "comparison_validation_error",
     "missing_treatment_seeds", "missing_control_seeds",
@@ -116,6 +125,7 @@ PAIRED_EFFECT_FIELDS = [
     "test_delta_stderr_descriptive", "test_delta_ci95_low_descriptive", "test_delta_ci95_high_descriptive",
     "test_positive_seed_count_descriptive", "test_negative_seed_count_descriptive", "test_zero_seed_count_descriptive",
     "test_ci_method", "test_descriptive_only", "test_used_for_configuration_selection",
+    "test_descriptive_paired_n", "decision_status",
 ]
 
 COST_MANIFEST_FIELDS = [
@@ -363,7 +373,164 @@ def _max_optional(rows: list[dict[str, Any]], field: str) -> Any:
 
 
 def _variant_name(row: dict[str, Any]) -> str:
-    return str(row.get("canonical_variant") or row.get("variant") or row.get("requested_variant"))
+    return str(row.get("variant") or row.get("requested_variant") or row.get("canonical_variant"))
+
+
+VARIANT_COMPARISON_INVARIANT_FIELDS = frozenset({
+    "study_id", "comparison_group_id", "protocol", "treatment_axis", "track",
+    "dataset", "dataset_release", "split_protocol", "split_source",
+    "train_size", "valid_size", "test_size", "evaluator", "metric",
+    "backbone", "backbone_implementation",
+    "hidden_dim", "num_layers", "dropout", "pooling", "readout",
+    "max_epochs", "early_stopping_patience", "batch_size", "optimizer", "lr",
+    "learning_rate", "weight_decay", "scheduler", "gradient_clipping", "loss",
+    "class_weighting",
+    "selection_metric", "checkpoint_selection_split", "test_evaluation_policy",
+    "test_used_for_configuration_selection", "configuration_selection_source",
+    "test_descriptive_only",
+    "deterministic_flags", "cublas_workspace_config", "cuda_determinism_policy",
+    "cuda_determinism_environment_validated", "precision", "amp_mode", "amp",
+    "integration_only", "decision_allowed", "decision_status", "paper_reproduction",
+    "exclude_from_final_summary", "exclude_from_performance_claims",
+    "pilot_only", "smoke_only", "integration_smoke", "dry_run", "cache_only",
+    "limit_graphs", "runner_schema_version", "model_schema_version",
+    "checkpoint_schema_version", "completion_schema_version",
+    "environment_abi_status", "environment_preflight_passed",
+    "numpy_version", "rdkit_distribution", "rdkit_version", "ogb_version",
+    "torch_version", "pyg_version",
+    "approved_physical_gpu_index", "physical_gpu_index", "logical_cuda_index",
+    "cuda_visible_devices", "gpu_execution_amendment_sha256",
+    "gpu_execution_amendment_status",
+    "code_identity_hash", "git_commit", "git_tree_hash", "worktree_dirty",
+    "source_state_digest", "seed", "expected_run_count",
+})
+
+VARIANT_COMPARISON_TREATMENT_FIELDS = frozenset({
+    "variant", "requested_variant", "canonical_variant",
+    "implementation_id", "implementation_version", "molhiv_implementation_id",
+    "molhiv_implementation_version", "contract_implementation_id",
+    "contract_implementation_version", "model_family",
+    "path_support_semantics", "path_hop_start", "path_hop_end",
+    "cc_encoding", "cc_length_bins", "cc_channels", "structural_placement",
+    "historical_reference", "reconstruction", "path_radius_K", "cycle_radius_R",
+    "pathmask_backend", "path_enum_backend", "cycle_enum_backend",
+    "cache_state", "cache_schema_version", "preprocessing_version",
+    "preprocessing_id", "structural_config_hash", "cache_manifest_path",
+    "cache_scope", "hop_levels_present", "cache_provenance_status",
+    "cache_validation_status", "cache_created_git_commit",
+    "cache_validated_by_git_commit", "created_git_commit", "created_git_tree",
+    "validated_by_git_commit", "validated_by_git_tree", "provenance_warning",
+    "training_config_hash", "config_hash", "model_identity_hash",
+    "num_params", "total_trainable_params", "active_trainable_params",
+    "inactive_trainable_params", "inactive_parameter_names",
+    "parameter_activity_status", "target_num_params", "actual_num_params",
+    "absolute_param_difference", "parameter_difference_pct",
+    "parameter_match_status", "hop1_source", "pathmask_extra_hops_start",
+    "double_count_1hop", "path_aggregation", "path_message_norm",
+    "path_gate_init", "cc_gate_init", "channel_norm", "zero_support_update",
+    "reproduction_fidelity", "not_exact_reproduction",
+    "missing_legacy_fields_json", "scientific_label", "legacy_fidelity",
+    "cc_feature_payload_consumed", "cc_edge_payload_consumed",
+    "num_chordless_cycles", "num_cp_support_edges", "num_cc_support_edges",
+    "num_raw_cycle_node_incidences", "num_unique_node_length_memberships",
+    "num_directed_cycle_co_membership_pair_occurrences",
+    "num_serialized_cc_support_edges", "cc_count_metadata_semantics_version",
+    "legacy_num_cc_memberships", "num_path_support_edges_built",
+    "num_path_support_edges_consumed", "source_graph_digest_validation",
+})
+
+VARIANT_COMPARISON_OBSERVATION_FIELDS = frozenset({
+    "valid_value", "test_value", "best_epoch", "metric_status",
+    "test_evaluations", "test_completed", "run_status", "error",
+    "epochs", "epochs_run", "last_completed_epoch", "early_stopped",
+    "stop_reason", "completion_status", "run_identity_hash", "checkpoint_dir",
+    "best_checkpoint_sha256", "last_checkpoint_sha256", "result_row_sha256",
+    "peak_gpu_mem_mb", "peak_cpu_mem_mb", "cache_hit", "cache_miss",
+    "path_compile_time_sec", "cycle_enum_time_sec", "feature_build_time_sec",
+    "preprocess_time_sec", "train_time_sec", "eval_time_sec",
+    "inference_time_sec", "total_time_sec", "total_wall_time_sec",
+    "cold_preprocess_time_sec", "warm_artifact_load_time_sec",
+    "smoke_subset_seed", "smoke_subset_class_aware", "smoke_train_size",
+    "smoke_valid_size", "smoke_test_size", "smoke_train_positive",
+    "smoke_train_negative", "smoke_valid_positive", "smoke_valid_negative",
+    "smoke_test_positive", "smoke_test_negative",
+    "seed_count", "seed_values", "valid_n", "valid_mean", "valid_std",
+    "valid_stderr", "valid_ci95_low", "valid_ci95_high", "valid_min",
+    "valid_max", "valid_ci_method", "small_sample_warning", "test_n",
+    "test_mean", "test_std", "test_stderr", "test_ci95_low",
+    "test_ci95_high", "test_min", "test_max", "test_ci_method",
+    "mean_best_epoch", "early_stop_count", "max_epoch_count",
+    "mean_epochs_run", "mean_train_time_sec", "mean_eval_time_sec",
+    "mean_inference_time_sec", "mean_total_wall_time_sec",
+    "max_peak_gpu_mem_mb", "cache_state_summary", "cache_scope_summary",
+})
+
+VARIANT_COMPARISON_IGNORED_WITH_REASON_FIELDS = {
+    "comparison_invariant_config": "serialized copy of the derived comparison invariant payload",
+    "comparison_invariant_hash": "validated separately before field-by-field comparison",
+}
+
+VARIANT_COMPARISON_HASH_FIELDS = [
+    "study_id", "comparison_group_id", "protocol", "treatment_axis",
+    "dataset", "dataset_release", "split_protocol", "split_source",
+    "train_size", "valid_size", "test_size", "evaluator", "metric",
+    "backbone", "backbone_implementation",
+    "hidden_dim", "num_layers", "dropout", "pooling", "readout",
+    "max_epochs", "early_stopping_patience", "batch_size", "optimizer",
+    "learning_rate", "weight_decay", "scheduler", "gradient_clipping",
+    "loss", "class_weighting",
+    "selection_metric", "checkpoint_selection_split", "test_evaluation_policy",
+    "test_used_for_configuration_selection", "test_descriptive_only",
+    "deterministic_flags", "cublas_workspace_config", "cuda_determinism_policy",
+    "cuda_determinism_environment_validated", "precision", "amp_mode",
+    "integration_only", "decision_allowed", "decision_status",
+    "paper_reproduction", "exclude_from_final_summary",
+    "exclude_from_performance_claims", "seed",
+]
+
+
+def comparison_field_classification(field: str, comparison_spec: MolHIVComparisonSpec) -> str:
+    if comparison_spec.treatment_axis != "variant":
+        return "invariant" if field in invariant_fields_for_axis(comparison_spec.treatment_axis) else "observation"
+    if field in VARIANT_COMPARISON_INVARIANT_FIELDS:
+        return "invariant"
+    if field in VARIANT_COMPARISON_TREATMENT_FIELDS:
+        return "treatment"
+    if field in VARIANT_COMPARISON_OBSERVATION_FIELDS:
+        return "observation"
+    if field in VARIANT_COMPARISON_IGNORED_WITH_REASON_FIELDS:
+        return "ignored_with_reason"
+    return "unclassified"
+
+
+def comparison_invariant_config(
+    row: dict[str, Any],
+    comparison_spec: MolHIVComparisonSpec | None = None,
+) -> dict[str, Any]:
+    spec = comparison_spec or MolHIVComparisonSpec("variant")
+    if spec.treatment_axis != "variant":
+        return {field: _field(row, field) for field in invariant_fields_for_axis(spec.treatment_axis)}
+    return {
+        "comparison_contract_id": spec.contract_id,
+        "invariants": {field: _field(row, field) for field in VARIANT_COMPARISON_HASH_FIELDS},
+    }
+
+
+def comparison_invariant_hash(
+    row: dict[str, Any],
+    comparison_spec: MolHIVComparisonSpec | None = None,
+) -> str:
+    return canonical_json_hash(comparison_invariant_config(row, comparison_spec))
+
+
+def attach_comparison_invariant(
+    row: dict[str, Any],
+    comparison_spec: MolHIVComparisonSpec | None = None,
+) -> dict[str, Any]:
+    config = comparison_invariant_config(row, comparison_spec)
+    row["comparison_invariant_config"] = json.dumps(config, sort_keys=True, separators=(",", ":"))
+    row["comparison_invariant_hash"] = canonical_json_hash(config)
+    return row
 
 
 def _index_side(rows: list[dict[str, Any]], variant: str, metric_field: str) -> dict[str, dict[str, Any]]:
@@ -379,6 +546,8 @@ def _index_side(rows: list[dict[str, Any]], variant: str, metric_field: str) -> 
 
 
 def invariant_fields_for_axis(axis: str) -> list[str]:
+    if axis == "variant":
+        return sorted(VARIANT_COMPARISON_INVARIANT_FIELDS)
     fields = [
         "study_id", "comparison_group_id", "protocol", "dataset", "dataset_release",
         "split_protocol", "train_size", "valid_size", "test_size", "evaluator",
@@ -395,6 +564,25 @@ def invariant_fields_for_axis(axis: str) -> list[str]:
 
 def validate_pair(treatment: dict[str, Any], control: dict[str, Any], comparison_spec: MolHIVComparisonSpec) -> list[str]:
     mismatches = []
+    if comparison_spec.treatment_axis == "variant":
+        for role, row in (("treatment", treatment), ("control", control)):
+            if _field(row, "backbone") and _field(row, "backbone") != "GINE":
+                mismatches.append(f"backbone: {role}={_field(row, 'backbone')!r} required='GINE'")
+        treatment_hash = _field(treatment, "comparison_invariant_hash") or comparison_invariant_hash(treatment, comparison_spec)
+        control_hash = _field(control, "comparison_invariant_hash") or comparison_invariant_hash(control, comparison_spec)
+        if treatment_hash != control_hash:
+            mismatches.append(f"comparison_invariant_hash: treatment={treatment_hash!r} control={control_hash!r}")
+        for field in sorted(set(treatment) | set(control)):
+            left = _field(treatment, field)
+            right = _field(control, field)
+            if left == right:
+                continue
+            classification = comparison_field_classification(field, comparison_spec)
+            if classification == "invariant":
+                mismatches.append(f"{field}: treatment={left!r} control={right!r}")
+            elif classification == "unclassified":
+                mismatches.append(f"{field}: unclassified mismatch treatment={left!r} control={right!r}")
+        return mismatches
     for field in invariant_fields_for_axis(comparison_spec.treatment_axis):
         if _field(treatment, field) != _field(control, field):
             mismatches.append(f"{field}: treatment={_field(treatment, field)!r} control={_field(control, field)!r}")
@@ -452,6 +640,10 @@ def paired_delta_ci(
         "metric": metric_field,
         "treatment_variant": treatment_variant,
         "control_variant": control_variant,
+        "comparison_invariant_hash": (
+            _field(deltas[0]["treatment_row"], "comparison_invariant_hash")
+            or comparison_invariant_hash(deltas[0]["treatment_row"], comparison_spec)
+        ) if deltas else "",
         "matched_seeds": "|".join(row["seed"] for row in deltas),
         "missing_treatment_seeds": "|".join(sorted(control_seeds - treatment_seeds, key=lambda item: int(item) if item.isdigit() else item)),
         "missing_control_seeds": "|".join(sorted(treatment_seeds - control_seeds, key=lambda item: int(item) if item.isdigit() else item)),
@@ -473,6 +665,8 @@ def paired_delta_ci(
             "test_zero_seed_count_descriptive": sum(1 for value in values if value == 0),
             "test_descriptive_only": True,
             "test_used_for_configuration_selection": False,
+            "test_descriptive_paired_n": ci["n"],
+            "decision_status": NOT_APPLICABLE,
         })
     else:
         out.update({
@@ -484,6 +678,7 @@ def paired_delta_ci(
             "valid_positive_seed_count": sum(1 for value in values if value > 0),
             "valid_negative_seed_count": sum(1 for value in values if value < 0),
             "valid_zero_seed_count": sum(1 for value in values if value == 0),
+            "decision_status": NOT_APPLICABLE,
         })
     return out
 
@@ -635,7 +830,7 @@ def planned_study_records(path_radius: int = 3, cycle_radius: int = 6, *, create
         ("not_applicable", "molhiv-parity-pilot-seeds012", "not_applicable", "not_applicable", [], [], 0, 0),
         ("not_applicable", "precompute-pilot-caches", "not_applicable", "not_applicable", ["ccfeat_binary_count", "pathmask_bfs", "full_cem_bfs_cc"], [], 0, 0),
         ("molhiv_seed0_integration_v3", "integration-seed0-v3", "integration_v3", "molhiv_seed0_integration_v3", ["base", "corrected_full_cem_K3_R6", "reconstruction_gine_cc_lenbin_R11"], [0], 1, 10),
-        ("molhiv_seed0_integration_v3_recovery1", "integration-seed0-v3-recovery1", "integration_v3_recovery1", "molhiv_seed0_integration_v3_recovery1", ["base", "corrected_full_cem_K3_R6", "reconstruction_gine_cc_lenbin_R11"], [0], 1, 10),
+        ("molhiv_seed0_integration_v3_recovery2", "integration-seed0-v3-recovery2", "integration_v3_recovery2", "molhiv_seed0_integration_v3_recovery2", ["base", "corrected_full_cem_K3_R6", "reconstruction_gine_cc_lenbin_R11"], [0], 1, 10),
     ]
     records = []
     for study_id, mode, protocol, comparison_group, variants, seeds, epochs, patience in modes:
