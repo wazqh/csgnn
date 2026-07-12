@@ -76,6 +76,9 @@ from csgnn.experiment_timing import peak_gpu_mem_mb
 from scripts.check_molecular_environment import build_report as build_molecular_environment_report
 
 
+REQUIRED_CUBLAS_WORKSPACE_CONFIG = ":4096:8"
+CUDA_DETERMINISM_POLICY_CUBLAS_WORKSPACE = "torch_deterministic_algorithms_cublas_workspace_config"
+
 RUN_FIELDS = [
     "runner_schema_version", "model_schema_version", "checkpoint_schema_version", "completion_schema_version",
     "study_id", "comparison_group_id", "treatment_axis",
@@ -112,6 +115,7 @@ RUN_FIELDS = [
     "device", "git_commit", "git_tree_hash", "worktree_dirty", "source_state_digest",
     "approved_physical_gpu_index", "physical_gpu_index", "logical_cuda_index",
     "cuda_visible_devices", "gpu_execution_amendment_sha256", "gpu_execution_amendment_status",
+    "cublas_workspace_config", "cuda_determinism_policy", "cuda_determinism_environment_validated",
     "training_config_hash", "code_identity_hash", "run_identity_hash", "config_hash",
     "checkpoint_dir", "best_checkpoint_sha256", "last_checkpoint_sha256",
     "epochs_run", "last_completed_epoch", "early_stopped", "stop_reason",
@@ -336,6 +340,9 @@ def structural_identity_config(args: argparse.Namespace, contract: MolHIVVariant
 def canonical_training_config(args: argparse.Namespace, contract: MolHIVVariantContract, *, protocol: str) -> dict[str, Any]:
     structural = structural_identity_config(args, contract)
     sizes = _split_size_config(args)
+    cublas_workspace_config = getattr(args, "cublas_workspace_config", None)
+    if cublas_workspace_config is None:
+        cublas_workspace_config = os.environ.get("CUBLAS_WORKSPACE_CONFIG")
     config = {
         "schemas": {
             "runner_schema_version": MOLHIV_RUNNER_SCHEMA_VERSION,
@@ -389,7 +396,9 @@ def canonical_training_config(args: argparse.Namespace, contract: MolHIVVariantC
         },
         "reproducibility": {
             "deterministic_flags": "set_seed",
-            "cublas_workspace_config": os.environ.get("CUBLAS_WORKSPACE_CONFIG"),
+            "cublas_workspace_config": cublas_workspace_config,
+            "cuda_determinism_policy": getattr(args, "cuda_determinism_policy", ""),
+            "cuda_determinism_environment_validated": bool(getattr(args, "cuda_determinism_environment_validated", False)),
             "precision": "float32",
             "amp": False,
         },
@@ -404,6 +413,27 @@ def canonical_training_config(args: argparse.Namespace, contract: MolHIVVariantC
             "gpu_execution_amendment_status": str(args.gpu_execution_amendment_status),
         }
     return config
+
+
+def validate_cuda_determinism_environment(args: argparse.Namespace) -> None:
+    policy = getattr(args, "cuda_determinism_policy", "")
+    if not policy:
+        return
+    if policy != CUDA_DETERMINISM_POLICY_CUBLAS_WORKSPACE:
+        raise ValueError(f"Unsupported CUDA determinism policy: {policy}")
+    actual = os.environ.get("CUBLAS_WORKSPACE_CONFIG", "")
+    requested = getattr(args, "cublas_workspace_config", "")
+    if actual != REQUIRED_CUBLAS_WORKSPACE_CONFIG:
+        raise RuntimeError(
+            "CUBLAS_WORKSPACE_CONFIG must be set to "
+            f"{REQUIRED_CUBLAS_WORKSPACE_CONFIG} before Python startup; observed {actual!r}"
+        )
+    if requested != REQUIRED_CUBLAS_WORKSPACE_CONFIG:
+        raise RuntimeError(
+            f"--cublas_workspace_config must equal {REQUIRED_CUBLAS_WORKSPACE_CONFIG}; observed {requested!r}"
+        )
+    if not bool(getattr(args, "cuda_determinism_environment_validated", False)):
+        raise RuntimeError("--cuda_determinism_environment_validated is required for CUDA recovery execution")
 
 
 def source_identity_for_args(args: argparse.Namespace) -> MolHIVSourceIdentity:
@@ -3956,6 +3986,9 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "cuda_visible_devices": getattr(args, "cuda_visible_devices", ""),
             "gpu_execution_amendment_sha256": getattr(args, "gpu_execution_amendment_sha256", ""),
             "gpu_execution_amendment_status": getattr(args, "gpu_execution_amendment_status", ""),
+            "cublas_workspace_config": getattr(args, "cublas_workspace_config", ""),
+            "cuda_determinism_policy": getattr(args, "cuda_determinism_policy", ""),
+            "cuda_determinism_environment_validated": bool(getattr(args, "cuda_determinism_environment_validated", False)),
             "training_config_hash": cfg_hash,
             "code_identity_hash": code_hash,
             "run_identity_hash": run_identity.run_identity_hash,
@@ -4415,6 +4448,8 @@ def learning_curve_path(args: argparse.Namespace, runs_path: Path) -> Path:
     out = molhiv_root / "learning_curves"
     if getattr(args, "integration_only", False) and getattr(args, "study_id", "") == "molhiv_seed0_integration_v3":
         name = "integration_v3_seed0_learning_curves.csv"
+    elif getattr(args, "integration_only", False) and getattr(args, "study_id", "") == "molhiv_seed0_integration_v3_recovery1":
+        name = "integration_v3_seed0_recovery1_learning_curves.csv"
     elif args.convergence_pilot:
         name = f"{Path(args.save_dir).name}_learning_curves.csv"
     else:
@@ -4465,7 +4500,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--integration_smoke", action="store_true")
     parser.add_argument("--convergence_pilot", action="store_true")
     parser.add_argument("--convergence_protocol", default="")
-    parser.add_argument("--protocol_override", choices=["integration_v3"], default="")
+    parser.add_argument("--protocol_override", choices=["integration_v3", "integration_v3_recovery1"], default="")
     parser.add_argument("--final_run", action="store_true")
     parser.add_argument("--early_stopping_patience", type=int, default=0)
     parser.add_argument("--dry_run", action="store_true")
@@ -4485,6 +4520,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cuda_visible_devices", default="")
     parser.add_argument("--gpu_execution_amendment_sha256", default="")
     parser.add_argument("--gpu_execution_amendment_status", default="")
+    parser.add_argument("--cublas_workspace_config", default="")
+    parser.add_argument("--cuda_determinism_policy", default="")
+    parser.add_argument("--cuda_determinism_environment_validated", action="store_true")
     parser.add_argument("--allow_dirty_worktree", action="store_true", help="Development smoke only; prohibited for official/full performance protocols.")
     parser.add_argument("--limit_graphs", type=int, default=None)
     parser.add_argument("--save_dir", default=str(REPO_ROOT / "results" / "molhiv" / "pilot"))
@@ -4506,6 +4544,7 @@ def main() -> int:
         raise NotImplementedError("Phase D MolHIV runner currently implements the GINE backbone only.")
     args.molhiv_contract = require_molhiv_contract(args.variant)
     args.enforce_dirty_worktree_policy = True
+    validate_cuda_determinism_environment(args)
     for path in (args.save_dir, args.log_dir, args.data_root):
         Path(path).mkdir(parents=True, exist_ok=True)
     if not args.validate_cache_only:

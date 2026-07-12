@@ -9,9 +9,13 @@ SEED0_APPROVAL_FILE="${REPO_ROOT}/configs/molhiv_seed0_integration_approval.yaml
 SEED0_APPROVAL_VALIDATOR="${REPO_ROOT}/codes/scripts/validate_molhiv_seed0_integration_approval.py"
 GPU_AMENDMENT_FILE="${REPO_ROOT}/configs/molhiv_seed0_gpu_execution_amendment.yaml"
 GPU_AMENDMENT_VALIDATOR="${REPO_ROOT}/codes/scripts/validate_molhiv_seed0_gpu_amendment.py"
+RECOVERY_APPROVAL_FILE="${REPO_ROOT}/configs/molhiv_seed0_integration_recovery_approval.yaml"
+RECOVERY_APPROVAL_VALIDATOR="${REPO_ROOT}/codes/scripts/validate_molhiv_seed0_recovery_approval.py"
 APPROVED_PHYSICAL_GPU_INDEX=1
 EXPECTED_GPU_NAME="NVIDIA A100-PCIE-40GB"
 LOGICAL_CUDA_DEVICE="cuda:0"
+REQUIRED_CUBLAS_WORKSPACE_CONFIG=":4096:8"
+CUDA_DETERMINISM_POLICY="torch_deterministic_algorithms_cublas_workspace_config"
 MODE="${1:-}"
 if [[ $# -gt 0 ]]; then
   shift
@@ -37,9 +41,9 @@ cd "${REPO_ROOT}"
 
 usage() {
   cat >&2 <<'EOF'
-usage: scripts/run_phase_d_molhiv_gpu.sh {semantic-contract-dry-run|describe-modes|--describe|preprocess-smoke-corrected-k3r6-v3|validate-smoke-corrected-k3r6-v3|preprocess-smoke-reconstruction-r11-v3|validate-smoke-reconstruction-r11-v3|precompute-corrected-k3r6-v3|precompute-reconstruction-r11-v3|validate-corrected-k3r6-v3|validate-reconstruction-r11-v3|preflight-corrected-k3r6-v3|preflight-reconstruction-r11-v3|integration-seed0-v3}
+usage: scripts/run_phase_d_molhiv_gpu.sh {semantic-contract-dry-run|describe-modes|--describe|preprocess-smoke-corrected-k3r6-v3|validate-smoke-corrected-k3r6-v3|preprocess-smoke-reconstruction-r11-v3|validate-smoke-reconstruction-r11-v3|precompute-corrected-k3r6-v3|precompute-reconstruction-r11-v3|validate-corrected-k3r6-v3|validate-reconstruction-r11-v3|preflight-corrected-k3r6-v3|preflight-reconstruction-r11-v3|integration-seed0-v3-recovery1}
 
-Full V3 cache modes are cache-build-only approvals. One scoped seed-0 integration mode is enabled; pilot and final modes remain disabled.
+Full V3 cache modes are cache-build-only approvals. One scoped seed-0 recovery integration mode is enabled; pilot and final modes remain disabled.
 EOF
 }
 
@@ -67,6 +71,16 @@ disabled_exit() {
   exit 3
 }
 
+disabled_superseded_seed0_exit() {
+  disabled_exit \
+    "integration-seed0-v3" \
+    "SUPERSEDED_FAILED_PARTIAL" \
+    "failed partial attempt preserved" \
+    "failed partial attempt preserved; superseded by integration-seed0-v3-recovery1" \
+    "integration-seed0-v3-recovery1" \
+    "molhiv_seed0_integration_v3"
+}
+
 describe_modes() {
   cat <<'JSON'
 [
@@ -83,7 +97,8 @@ describe_modes() {
   {"mode":"validate-reconstruction-r11-v3","mode_class":"SAFE_READ_ONLY","enabled":true,"device":"cpu","operation":"validate_cache_only","cache_scope":"full_dataset","graph_limit":0,"training":false,"reason":"read-only strict full V3 validation for explicit non-exact R11 reconstruction","replacement":"","next_gate":"Seed-0 Integration Approval"},
   {"mode":"preflight-corrected-k3r6-v3","mode_class":"SAFE_READ_ONLY","enabled":true,"device":"cpu","operation":"storage_preflight","cache_scope":"full_dataset","graph_limit":0,"training":false,"reason":"approval and storage preflight only; no dataset/cache build","replacement":"precompute-corrected-k3r6-v3 --preflight-only","next_gate":"precompute-corrected-k3r6-v3"},
   {"mode":"preflight-reconstruction-r11-v3","mode_class":"SAFE_READ_ONLY","enabled":true,"device":"cpu","operation":"storage_preflight","cache_scope":"full_dataset","graph_limit":0,"training":false,"reason":"approval and storage preflight only; no dataset/cache build","replacement":"precompute-reconstruction-r11-v3 --preflight-only","next_gate":"precompute-reconstruction-r11-v3"},
-  {"mode":"integration-seed0-v3","mode_class":"ENABLED_INTEGRATION","enabled":true,"device":"cuda","operation":"three-run seed-0 integration","cache_scope":"full_dataset","graph_limit":41127,"training":true,"max_epochs":1,"paper_reproduction":false,"reason":"approved exact base plus corrected K3/R6 plus non-exact R11 reconstruction seed-0 integration","replacement":"","next_gate":"Manual D.9B execution"},
+  {"mode":"integration-seed0-v3","mode_class":"SUPERSEDED_FAILED_PARTIAL","enabled":false,"device":"none","operation":"disabled","cache_scope":"full_dataset","graph_limit":41127,"training":false,"reason":"failed partial attempt preserved; superseded by integration-seed0-v3-recovery1","replacement":"integration-seed0-v3-recovery1","next_gate":"none"},
+  {"mode":"integration-seed0-v3-recovery1","mode_class":"ENABLED_INTEGRATION_RECOVERY","enabled":true,"device":"cuda","operation":"three-run seed-0 failed-launch recovery integration","cache_scope":"full_dataset","graph_limit":41127,"training":true,"max_epochs":1,"paper_reproduction":false,"reason":"approved isolated recovery of exact base plus corrected K3/R6 plus non-exact R11 reconstruction seed-0 matrix","replacement":"","next_gate":"Manual recovery execution"},
   {"mode":"legacy-smoke","mode_class":"DISABLED_UNDERDETERMINED","enabled":false,"device":"none","operation":"disabled","cache_scope":"none","graph_limit":0,"training":false,"reason":"unsupported semantics and underdetermined legacy paper model","replacement":"semantic-contract-dry-run","next_gate":"none"},
   {"mode":"smoke-base","mode_class":"FUTURE_GATED","enabled":false,"device":"none","operation":"disabled","cache_scope":"none","graph_limit":0,"training":false,"reason":"performance smoke remains unapproved","replacement":"semantic-contract-dry-run","next_gate":"Seed-0 Integration Approval"},
   {"mode":"smoke-full-cem","mode_class":"HISTORICAL_AUDIT_ONLY","enabled":false,"device":"none","operation":"disabled","cache_scope":"none","graph_limit":0,"training":false,"reason":"historical double-hop implementation cannot be launched from this gate","replacement":"semantic-contract-dry-run","next_gate":"none"},
@@ -130,6 +145,20 @@ validate_gpu_amendment_preflight() {
     --amendment "${GPU_AMENDMENT_FILE}" \
     --preflight-only \
     --json
+}
+
+validate_recovery_approval_preflight() {
+  PYTHONPATH="${REPO_ROOT}/codes:${PYTHONPATH:-}" "${PYTHON_BIN}" "${RECOVERY_APPROVAL_VALIDATOR}" \
+    --approval "${RECOVERY_APPROVAL_FILE}" \
+    --preflight-only \
+    --json
+}
+
+print_recovery_identity_preflight() {
+  PYTHONPATH="${REPO_ROOT}/codes:${PYTHONPATH:-}" "${PYTHON_BIN}" "${RECOVERY_APPROVAL_VALIDATOR}" \
+    --approval "${RECOVERY_APPROVAL_FILE}" \
+    --preflight-only \
+    --identity-jsonl
 }
 
 require_clean_tracked_worktree() {
@@ -258,6 +287,14 @@ run_seed0_variant() {
   run_molhiv_gpu --track unified_cem --variant "${variant}" --study_id molhiv_seed0_integration_v3 --comparison_group_id molhiv_seed0_integration_v3 --treatment_axis variant --backbone GINE --protocol_override integration_v3 --integration_only --exclude_from_performance_claims --test_descriptive_only --expected_run_count 3 --scientific_label "${scientific_label}" --require_complete_cache --cache_schema_version 3 --cache_scope full_dataset --seeds 0 --epochs 1 --checkpoint_every 1 --skip_completed --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --early_stopping_patience 10 --path_radius "${path_radius}" --cycle_radius "${cycle_radius}" --device cuda --approved_physical_gpu_index "${APPROVED_PHYSICAL_GPU_INDEX}" --physical_gpu_index "${APPROVED_PHYSICAL_GPU_INDEX}" --logical_cuda_index 0 --cuda_visible_devices "${CUDA_VISIBLE_DEVICES}" --gpu_execution_amendment_sha256 "${GPU_EXECUTION_AMENDMENT_SHA256}" --gpu_execution_amendment_status validated --data_root "${REPO_ROOT}/datasets/ogb" --save_dir "${REPO_ROOT}/results/molhiv/integration_v3_seed0" --log_dir "${REPO_ROOT}/logs/molhiv/integration_v3_seed0" --cache_root "${REPO_ROOT}/cache/molhiv/prepared_v3" --progress_every 1000
 }
 
+run_seed0_recovery_variant() {
+  local variant="$1"
+  local path_radius="$2"
+  local cycle_radius="$3"
+  local scientific_label="$4"
+  run_molhiv_gpu --track unified_cem --variant "${variant}" --study_id molhiv_seed0_integration_v3_recovery1 --comparison_group_id molhiv_seed0_integration_v3_recovery1 --treatment_axis variant --backbone GINE --protocol_override integration_v3_recovery1 --integration_only --exclude_from_performance_claims --test_descriptive_only --expected_run_count 3 --scientific_label "${scientific_label}" --require_complete_cache --cache_schema_version 3 --cache_scope full_dataset --seeds 0 --epochs 1 --checkpoint_every 1 --skip_completed --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --early_stopping_patience 10 --path_radius "${path_radius}" --cycle_radius "${cycle_radius}" --device cuda --approved_physical_gpu_index "${APPROVED_PHYSICAL_GPU_INDEX}" --physical_gpu_index "${APPROVED_PHYSICAL_GPU_INDEX}" --logical_cuda_index 0 --cuda_visible_devices "${CUDA_VISIBLE_DEVICES}" --gpu_execution_amendment_sha256 "${GPU_EXECUTION_AMENDMENT_SHA256}" --gpu_execution_amendment_status validated --cublas_workspace_config "${CUBLAS_WORKSPACE_CONFIG}" --cuda_determinism_policy "${CUDA_DETERMINISM_POLICY}" --cuda_determinism_environment_validated --data_root "${REPO_ROOT}/datasets/ogb" --save_dir "${REPO_ROOT}/results/molhiv/integration_v3_seed0_recovery1" --log_dir "${REPO_ROOT}/logs/molhiv/integration_v3_seed0_recovery1" --cache_root "${REPO_ROOT}/cache/molhiv/prepared_v3" --progress_every 1000
+}
+
 run_seed0_integration() {
   if [[ "${PREFLIGHT_ONLY}" == true ]]; then
     validate_seed0_integration_preflight
@@ -295,6 +332,53 @@ EOF
   run_seed0_variant "base" 3 6 "current_gine_control"
   run_seed0_variant "corrected_full_cem_K3_R6" 3 6 "corrected_current_evaluation"
   run_seed0_variant "reconstruction_gine_cc_lenbin_R11" 3 11 "explicit_nonexact_reconstruction"
+}
+
+run_seed0_recovery_integration() {
+  if [[ "${PREFLIGHT_ONLY}" == true ]]; then
+    validate_recovery_approval_preflight
+    export CUDA_DEVICE_ORDER=PCI_BUS_ID
+    export CUDA_VISIBLE_DEVICES="${APPROVED_PHYSICAL_GPU_INDEX}"
+    export CUBLAS_WORKSPACE_CONFIG="${REQUIRED_CUBLAS_WORKSPACE_CONFIG}"
+    echo "physical_gpu_index=1"
+    echo "logical_cuda_device=cuda:0"
+    echo "CUDA_DEVICE_ORDER=${CUDA_DEVICE_ORDER}"
+    echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES}"
+    echo "cublas_workspace_config=${CUBLAS_WORKSPACE_CONFIG}"
+    echo "cuda_determinism_environment_validated=true"
+    print_recovery_identity_preflight
+    echo "result_root=results/molhiv/integration_v3_seed0_recovery1/"
+    echo "log_root=logs/molhiv/integration_v3_seed0_recovery1/"
+    echo "checkpoint_root=results/molhiv/integration_v3_seed0_recovery1/checkpoints/"
+    echo "learning_curve_path=results/molhiv/learning_curves/integration_v3_seed0_recovery1_learning_curves.csv"
+    exit 0
+  fi
+  if [[ "${HOST_GPU_PREFLIGHT_ONLY}" == true ]]; then
+    validate_recovery_approval_preflight >/dev/null
+    host_gpu1_preflight
+    exit 0
+  fi
+  validate_recovery_approval_preflight >/dev/null
+  validate_seed0_integration_preflight >/dev/null
+  validate_gpu_amendment_preflight >/dev/null
+  require_clean_tracked_worktree
+  print_source_identity
+  host_gpu1_preflight
+  export CUDA_DEVICE_ORDER=PCI_BUS_ID
+  export CUDA_VISIBLE_DEVICES="${APPROVED_PHYSICAL_GPU_INDEX}"
+  export CUBLAS_WORKSPACE_CONFIG="${REQUIRED_CUBLAS_WORKSPACE_CONFIG}"
+  export GPU_EXECUTION_AMENDMENT_SHA256
+  GPU_EXECUTION_AMENDMENT_SHA256="$(sha256sum "${GPU_AMENDMENT_FILE}" | awk '{print $1}')"
+  echo "CUDA_DEVICE_ORDER=${CUDA_DEVICE_ORDER}"
+  echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES}"
+  echo "cublas_workspace_config=${CUBLAS_WORKSPACE_CONFIG}"
+  echo "cuda_determinism_environment_validated=true"
+  echo "logical_cuda_device=${LOGICAL_CUDA_DEVICE}"
+  print_recovery_identity_preflight
+  verify_logical_cuda_device
+  run_seed0_recovery_variant "base" 3 6 "current_gine_control"
+  run_seed0_recovery_variant "corrected_full_cem_K3_R6" 3 6 "corrected_current_evaluation"
+  run_seed0_recovery_variant "reconstruction_gine_cc_lenbin_R11" 3 11 "explicit_nonexact_reconstruction"
 }
 
 validate_route_preflight() {
@@ -383,7 +467,10 @@ case "${MODE}" in
     exit 0
     ;;
   integration-seed0-v3)
-    run_seed0_integration
+    disabled_superseded_seed0_exit
+    ;;
+  integration-seed0-v3-recovery1)
+    run_seed0_recovery_integration
     ;;
   legacy-smoke)
     disabled_exit "${MODE}" "DISABLED_UNDERDETERMINED" "underdetermined reconstruction" "legacy paperlike CSGNN settings are unrecovered and unsupported" "semantic-contract-dry-run" "legacy_csgnn_original"

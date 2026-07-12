@@ -59,6 +59,14 @@ class MolHIVStructuralPreprocessingSpec:
         payload["cc_channels"] = list(self.cc_channels)
         return payload
 
+    @property
+    def path_semantics(self) -> str:
+        if not self.path_enabled:
+            return "none"
+        if not self.path_support_semantics or self.path_support_semantics == "none":
+            raise ValueError("enabled MolHIV path preprocessing spec lacks path_support_semantics")
+        return self.path_support_semantics
+
     def canonical_json(self) -> str:
         return json.dumps(self.canonical_dict(), sort_keys=True, separators=(",", ":"))
 

@@ -55,11 +55,17 @@ The enabled shell mode is:
 bash scripts/run_phase_d_molhiv_gpu.sh integration-seed0-v3
 ```
 
+This original mode is now preserved as a superseded failed partial attempt and exits with code `3`. The isolated recovery mode is:
+
+```bash
+bash scripts/run_phase_d_molhiv_gpu.sh integration-seed0-v3-recovery1
+```
+
 Actual execution requires CUDA and refuses CPU fallback. Before dataset/model construction, the mode validates this approval, validates the cache prerequisites, requires a clean tracked worktree, and prints source identity.
 
 D.9A.1 adds a separate execution-device amendment in `configs/molhiv_seed0_gpu_execution_amendment.yaml`. Under that amendment, the same `integration-seed0-v3` matrix is approved for physical GPU 1 only, exposed to Python as logical `cuda:0` by `CUDA_VISIBLE_DEVICES=1`. The scientific matrix and all training/cache/result settings remain unchanged.
 
-The `--preflight-only` path validates approvals and caches and prints the matrix without requiring CUDA, loading the dataset, constructing models, writing checkpoints/results, or training.
+The recovery `--preflight-only` path validates approvals and caches and constructs the canonical identities for all three variants without requiring CUDA, loading the dataset, constructing models, writing checkpoints/results, or training.
 
 ## Labels and Isolation
 
@@ -69,10 +75,11 @@ The R11 run is labeled `explicit_nonexact_reconstruction`, with `not_exact_repro
 
 Outputs are isolated under:
 
-- results: `results/molhiv/integration_v3_seed0/`
-- logs: `logs/molhiv/integration_v3_seed0/`
-- checkpoints: `results/molhiv/integration_v3_seed0/checkpoints/`
-- learning curves: `results/molhiv/learning_curves/integration_v3_seed0_learning_curves.csv`
+- failed attempt results: `results/molhiv/integration_v3_seed0/`
+- recovery results: `results/molhiv/integration_v3_seed0_recovery1/`
+- recovery logs: `logs/molhiv/integration_v3_seed0_recovery1/`
+- recovery checkpoints: `results/molhiv/integration_v3_seed0_recovery1/checkpoints/`
+- recovery learning curves: `results/molhiv/learning_curves/integration_v3_seed0_recovery1_learning_curves.csv`
 
 Rows must carry `integration_only=true`, `exclude_from_final_summary=true`, `exclude_from_performance_claims=true`, `decision_allowed=false`, `decision_status=not_applicable`, `test_descriptive_only=true`, and `test_used_for_configuration_selection=false`.
 

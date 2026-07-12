@@ -156,9 +156,12 @@ def test_script_registry_enables_only_combined_integration_mode():
     )
     assert result.returncode == 0, result.stderr
     rows = {row["mode"]: row for row in json.loads(result.stdout)}
-    enabled = rows["integration-seed0-v3"]
+    original = rows["integration-seed0-v3"]
+    assert original["enabled"] is False
+    assert original["replacement"] == "integration-seed0-v3-recovery1"
+    enabled = rows["integration-seed0-v3-recovery1"]
     assert enabled["enabled"] is True
-    assert enabled["mode_class"] == "ENABLED_INTEGRATION"
+    assert enabled["mode_class"] == "ENABLED_INTEGRATION_RECOVERY"
     assert enabled["device"] == "cuda"
     assert enabled["training"] is True
     assert enabled["max_epochs"] == 1
@@ -171,17 +174,17 @@ def test_script_registry_enables_only_combined_integration_mode():
 
 def test_script_preflight_only_avoids_cuda_and_prints_matrix():
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), "integration-seed0-v3", "--preflight-only"],
+        ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), "integration-seed0-v3-recovery1", "--preflight-only"],
         cwd=str(ROOT),
         text=True,
         capture_output=True,
     )
     assert result.returncode == 0, result.stderr
     assert "cuda_available" not in result.stdout
-    assert "matrix_variant=base" in result.stdout
-    assert "matrix_variant=corrected_full_cem_K3_R6" in result.stdout
-    assert "matrix_variant=reconstruction_gine_cc_lenbin_R11" in result.stdout
-    assert "result_root=results/molhiv/integration_v3_seed0/" in result.stdout
+    assert '"variant": "base"' in result.stdout
+    assert '"variant": "corrected_full_cem_K3_R6"' in result.stdout
+    assert '"variant": "reconstruction_gine_cc_lenbin_R11"' in result.stdout
+    assert "result_root=results/molhiv/integration_v3_seed0_recovery1/" in result.stdout
 
 
 def test_script_command_construction_has_required_guards_and_no_cache_build_flags():
@@ -198,6 +201,9 @@ def test_script_command_construction_has_required_guards_and_no_cache_build_flag
     assert "logs/molhiv/integration_v3_seed0" in block
     assert "--precompute_cache_only" not in block
     assert "--allow_bounded_cache_build" not in block
+    recovery_block = script.split("run_seed0_recovery_variant()")[1].split("run_seed0_integration()")[0]
+    assert "--study_id molhiv_seed0_integration_v3_recovery1" in recovery_block
+    assert "results/molhiv/integration_v3_seed0_recovery1" in recovery_block
 
 
 def test_run_metadata_policy_values_are_frozen_in_approval():

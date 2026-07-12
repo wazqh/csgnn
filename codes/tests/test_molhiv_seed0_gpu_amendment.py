@@ -42,7 +42,7 @@ def _run_with_fake_host_tools(nvidia_smi: str, ps_script: str | None = None):
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), "integration-seed0-v3", "--host-gpu-preflight-only"],
+        ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), "integration-seed0-v3-recovery1", "--host-gpu-preflight-only"],
         cwd=str(ROOT),
         text=True,
         capture_output=True,
@@ -138,7 +138,7 @@ def test_preflight_only_does_not_invoke_nvidia_smi_or_cuda():
         env = dict(os.environ)
         env["PATH"] = f"{bin_dir}:{env['PATH']}"
         result = subprocess.run(
-            ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), "integration-seed0-v3", "--preflight-only"],
+            ["bash", str(ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh"), "integration-seed0-v3-recovery1", "--preflight-only"],
             cwd=str(ROOT),
             text=True,
             capture_output=True,
@@ -192,7 +192,7 @@ def test_excessive_gpu1_memory_unavailable_and_name_mismatch_reject():
 
 def test_script_has_no_automatic_gpu_search_or_cpu_fallback():
     script = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
-    integration_block = script.split("run_seed0_integration()")[1].split("validate_route_preflight()")[0]
+    integration_block = script.split("run_seed0_recovery_integration()")[1].split("validate_route_preflight()")[0]
     assert "CUDA_VISIBLE_DEVICES=\"${APPROVED_PHYSICAL_GPU_INDEX}\"" in integration_block
     assert "APPROVED_PHYSICAL_GPU_INDEX=1" in script
     assert "--device cuda" in script
@@ -204,10 +204,12 @@ def test_script_has_no_automatic_gpu_search_or_cpu_fallback():
 
 def test_actual_mode_records_gpu_execution_metadata_in_runner_args():
     script = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
-    run_block = script.split("run_seed0_variant()")[1].split("run_seed0_integration()")[0]
+    run_block = script.split("run_seed0_recovery_variant()")[1].split("run_seed0_integration()")[0]
     assert "--approved_physical_gpu_index" in run_block
     assert "--physical_gpu_index" in run_block
     assert "--logical_cuda_index 0" in run_block
     assert "--cuda_visible_devices" in run_block
     assert "--gpu_execution_amendment_sha256" in run_block
     assert "--gpu_execution_amendment_status validated" in run_block
+    assert "--cublas_workspace_config" in run_block
+    assert "--cuda_determinism_environment_validated" in run_block

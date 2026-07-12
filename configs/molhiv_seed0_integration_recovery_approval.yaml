@@ -1,0 +1,88 @@
+approval_schema_version: 1
+approval_status: approved_failed_launch_recovery_only
+approval_scope: exact_three_run_recovery_matrix_only
+
+original_approval_file: configs/molhiv_seed0_integration_approval.yaml
+original_approval_sha256: 62f6725fd5f6a5de8dcd2b3e78f1e7e91523227ea0fab188d4f314fbda94fb9d
+
+gpu_amendment_file: configs/molhiv_seed0_gpu_execution_amendment.yaml
+gpu_amendment_sha256: 8b09cbb530bf9665509b830eabb8f1cdb43b96d14d0bb6e3371ba3ba1ec7501d
+
+failed_attempt_audit_path: results/molhiv/integration_v3_seed0/failed_attempt_a440f0c_audit.json
+failed_attempt_audit_sha256: 289e8f2cdd4ae6a5a0994037bf5b092550a431defc6634d696df6ff092071f38
+
+parent_repair_commit: a440f0cee831644582469a34f297f1e1eb13799c
+
+superseded_attempt_study_id: molhiv_seed0_integration_v3
+superseded_attempt_commit: a440f0cee831644582469a34f297f1e1eb13799c
+superseded_attempt_status: failed_partial
+superseded_attempt_reusable: false
+
+recovery_study_id: molhiv_seed0_integration_v3_recovery1
+recovery_comparison_group_id: molhiv_seed0_integration_v3_recovery1
+recovery_protocol: integration_v3_recovery1
+recovery_attempt_id: recovery1
+
+approved_variants:
+  - base
+  - corrected_full_cem_K3_R6
+  - reconstruction_gine_cc_lenbin_R11
+approved_seed_values: [0]
+max_epochs: 1
+
+required_physical_gpu_index: 1
+logical_cuda_device: cuda:0
+required_cuda_visible_devices: "1"
+required_cublas_workspace_config: ":4096:8"
+cuda_determinism_policy: torch_deterministic_algorithms_cublas_workspace_config
+
+result_root: results/molhiv/integration_v3_seed0_recovery1/
+log_root: logs/molhiv/integration_v3_seed0_recovery1/
+checkpoint_root: results/molhiv/integration_v3_seed0_recovery1/checkpoints/
+learning_curve_path: results/molhiv/learning_curves/integration_v3_seed0_recovery1_learning_curves.csv
+
+integration_only: true
+exclude_from_final_summary: true
+exclude_from_performance_claims: true
+decision_allowed: false
+paper_reproduction: false
+
+pilot_approved: false
+final_seed_approved: false
+general_gpu_training_approved: false
+
+locked_training_settings:
+  hidden_dim: 64
+  num_gine_layers: 3
+  dropout: 0.0
+  batch_size: 32
+  optimizer: Adam
+  learning_rate: 0.001
+  weight_decay: 0.0
+  scheduler: null
+  gradient_clipping: null
+  loss: BCEWithLogitsLoss
+  class_weighting: null
+  dataloader_worker_count: 0
+  deterministic_settings: set_seed
+  precision: float32
+  amp_policy: disabled
+  pooling_readout: global_mean_pool
+  atom_encoder: true
+  bond_encoder: true
+
+validated_full_caches:
+  corrected_full_cem_K3_R6:
+    route_id: corrected_current_k3r6_v3
+    preprocessing_id: bfs_exact_hops_2_3__cc_len3_6_binary_logcount
+    config_hash: bf54ae7e5938d1708093e7c098f5aa145e5f7e672879664259b0914e4771306c
+    cache_root: /data3/qhu/CSGNN/cache/molhiv/prepared_v3/bfs_exact_hops_2_3__cc_len3_6_binary_logcount/bf54ae7e5938d1708093e7c098f5aa145e5f7e672879664259b0914e4771306c
+    root_content_digest: fea4abeb95de79d657280cf81a0277f262a5aae8f869a7404cd33098f732a5a8
+    artifact_count: 41127
+  reconstruction_gine_cc_lenbin_R11:
+    route_id: reconstruction_gine_cc_r11_v3
+    preprocessing_id: path_none__cc_len4_11_binary
+    config_hash: e4157974ffdfe202dce1445509d0e2a9bf09607b70e055a2de5a088b22bb7e17
+    cache_root: /data3/qhu/CSGNN/cache/molhiv/prepared_v3/path_none__cc_len4_11_binary/e4157974ffdfe202dce1445509d0e2a9bf09607b70e055a2de5a088b22bb7e17
+    root_content_digest: 70a7fbccd263eb8c825e53f491ebc432740c7868fd7fee0d43f11b812ea97929
+    artifact_count: 41127

@@ -21,6 +21,7 @@ PERFORMANCE_PROTOCOLS = frozenset({
     "reconstruction_integration_v3",
     "reconstruction_pilot_v3",
     "integration_v3",
+    "integration_v3_recovery1",
     "final",
     "official_ogb_split",
 })
@@ -85,7 +86,8 @@ SUMMARY_GROUP_FIELDS = [
     "max_epochs", "early_stopping_patience", "batch_size", "optimizer", "learning_rate", "weight_decay",
     "scheduler", "gradient_clipping", "loss", "class_weighting",
     "selection_metric", "checkpoint_selection_split", "test_evaluation_policy", "test_used_for_configuration_selection",
-    "deterministic_flags", "precision", "amp_mode", "training_config_hash",
+    "deterministic_flags", "cublas_workspace_config", "cuda_determinism_policy",
+    "cuda_determinism_environment_validated", "precision", "amp_mode", "training_config_hash",
 ]
 
 SUMMARY_FIELDS = SUMMARY_GROUP_FIELDS + [
@@ -126,6 +128,7 @@ COST_MANIFEST_FIELDS = [
     "eval_time_sec", "inference_time_sec", "peak_gpu_mem_mb", "cache_state", "result_row_sha256", "completed_at",
     "approved_physical_gpu_index", "physical_gpu_index", "logical_cuda_index",
     "cuda_visible_devices", "gpu_execution_amendment_sha256", "gpu_execution_amendment_status",
+    "cublas_workspace_config", "cuda_determinism_policy", "cuda_determinism_environment_validated",
     "completed_run_count", "failed_run_count", "skipped_completed_count",
     "actual_total_wall_time_sec", "actual_gpu_hours", "result_path", "summary_path",
     "paired_effect_path", "learning_curve_path",
@@ -632,6 +635,7 @@ def planned_study_records(path_radius: int = 3, cycle_radius: int = 6, *, create
         ("not_applicable", "molhiv-parity-pilot-seeds012", "not_applicable", "not_applicable", [], [], 0, 0),
         ("not_applicable", "precompute-pilot-caches", "not_applicable", "not_applicable", ["ccfeat_binary_count", "pathmask_bfs", "full_cem_bfs_cc"], [], 0, 0),
         ("molhiv_seed0_integration_v3", "integration-seed0-v3", "integration_v3", "molhiv_seed0_integration_v3", ["base", "corrected_full_cem_K3_R6", "reconstruction_gine_cc_lenbin_R11"], [0], 1, 10),
+        ("molhiv_seed0_integration_v3_recovery1", "integration-seed0-v3-recovery1", "integration_v3_recovery1", "molhiv_seed0_integration_v3_recovery1", ["base", "corrected_full_cem_K3_R6", "reconstruction_gine_cc_lenbin_R11"], [0], 1, 10),
     ]
     records = []
     for study_id, mode, protocol, comparison_group, variants, seeds, epochs, patience in modes:
@@ -716,6 +720,9 @@ def actual_cost_records(
                 "cuda_visible_devices": row.get("cuda_visible_devices", ""),
                 "gpu_execution_amendment_sha256": row.get("gpu_execution_amendment_sha256", ""),
                 "gpu_execution_amendment_status": row.get("gpu_execution_amendment_status", ""),
+                "cublas_workspace_config": row.get("cublas_workspace_config", ""),
+                "cuda_determinism_policy": row.get("cuda_determinism_policy", ""),
+                "cuda_determinism_environment_validated": row.get("cuda_determinism_environment_validated", ""),
                 "completed_at": datetime.now().isoformat(timespec="seconds"),
             })
             records.append(record)
