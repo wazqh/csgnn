@@ -559,12 +559,24 @@ become completed without completion evidence, and `skipped_completed` adds no
 new GPU cost. Skip accounting keeps command invocations, individually skipped
 run identities, and posthoc completion scans as separate quantities.
 
+`scripts/run_phase_d_molhiv_gpu.sh pilot-seeds012-v3 --preflight-only`
+validates `configs/molhiv_pilot_seeds012_approval.yaml` and prints the exact
+nine-run `pilot_v3` matrix without loading OGB, invoking CUDA, constructing a
+model, or writing results. The non-preflight mode is the only enabled pilot
+mode and remains scoped to physical GPU 1, complete V3 cache validation,
+isolated pilot roots, validation-only decisions, and descriptive-only test
+reporting. Older pilot placeholders and all final modes remain disabled.
+
 ## Phase D Files
 
 Files added or modified:
 
 - `codes/csgnn/molhiv_study_results.py`
 - `codes/experiments/run_molhiv.py`
+- `codes/scripts/validate_molhiv_pilot_seeds012_approval.py`
+- `codes/tests/test_molhiv_pilot_seeds012_approval.py`
+- `configs/molhiv_pilot_seeds012_approval.yaml`
+- `docs/molhiv_pilot_seeds012_approval.md`
 - `codes/tests/test_molhiv_runner.py`
 - `docs/molhiv_protocol_audit.md`
 - `docs/data_sources/ogbg_molhiv.json`

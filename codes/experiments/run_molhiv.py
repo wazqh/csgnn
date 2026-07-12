@@ -128,7 +128,7 @@ RUN_FIELDS = [
     "numpy_version", "rdkit_distribution", "rdkit_version", "ogb_version", "torch_version", "pyg_version",
     "environment_abi_status", "environment_preflight_passed",
     "smoke_only", "integration_smoke", "exclude_from_final_summary", "limit_graphs", "legacy_fidelity",
-    "integration_only", "exclude_from_performance_claims", "decision_allowed", "decision_status",
+    "integration_only", "exclude_from_performance_claims", "decision_allowed", "decision_status", "decision_source",
     "expected_run_count", "test_descriptive_only",
     "scientific_label", "paper_reproduction",
     "pilot_only", "configuration_selection_source", "test_used_for_configuration_selection",
@@ -4062,7 +4062,8 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "integration_only": bool(getattr(args, "integration_only", False)),
             "exclude_from_performance_claims": bool(getattr(args, "exclude_from_performance_claims", False)),
             "decision_allowed": bool(getattr(args, "decision_allowed", False)),
-            "decision_status": "not_applicable" if getattr(args, "integration_only", False) else "",
+            "decision_status": "not_applicable" if (getattr(args, "integration_only", False) or getattr(args, "decision_allowed", False)) else "",
+            "decision_source": "validation_only" if getattr(args, "decision_allowed", False) else "",
             "expected_run_count": int(getattr(args, "expected_run_count", 0) or 0),
             "test_descriptive_only": bool(getattr(args, "test_descriptive_only", False) or getattr(args, "integration_only", False)),
             "scientific_label": getattr(args, "scientific_label", ""),
@@ -4513,6 +4514,8 @@ def learning_curve_path(args: argparse.Namespace, runs_path: Path) -> Path:
         name = "integration_v3_seed0_recovery1_learning_curves.csv"
     elif getattr(args, "integration_only", False) and getattr(args, "study_id", "") == "molhiv_seed0_integration_v3_recovery2":
         name = "integration_v3_seed0_recovery2_learning_curves.csv"
+    elif getattr(args, "study_id", "") == "molhiv_pilot_v3_seeds012":
+        name = "pilot_v3_seeds012_learning_curves.csv"
     elif args.convergence_pilot:
         name = f"{Path(args.save_dir).name}_learning_curves.csv"
     else:
@@ -4563,7 +4566,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--integration_smoke", action="store_true")
     parser.add_argument("--convergence_pilot", action="store_true")
     parser.add_argument("--convergence_protocol", default="")
-    parser.add_argument("--protocol_override", choices=["integration_v3", "integration_v3_recovery1", "integration_v3_recovery2"], default="")
+    parser.add_argument("--protocol_override", choices=["integration_v3", "integration_v3_recovery1", "integration_v3_recovery2", "pilot_v3"], default="")
     parser.add_argument("--final_run", action="store_true")
     parser.add_argument("--early_stopping_patience", type=int, default=0)
     parser.add_argument("--dry_run", action="store_true")
@@ -4649,6 +4652,11 @@ def main() -> int:
                 merged,
                 study_results.MolHIVComparisonSpec(args.treatment_axis),
             )
+            if protocol_name(args) == "pilot_v3":
+                effect_rows = [
+                    row for row in effect_rows
+                    if row.get("row_type") == "aggregate" and row.get("metric") == "valid_value"
+                ]
             study_results.atomic_write_csv(paired_path, study_results.PAIRED_EFFECT_FIELDS, effect_rows)
             diagnostic_path = paired_effect_seed_diagnostic_output_path(args)
             if diagnostic_path is not None:

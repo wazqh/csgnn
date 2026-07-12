@@ -192,7 +192,7 @@ def test_excessive_gpu1_memory_unavailable_and_name_mismatch_reject():
 
 def test_script_has_no_automatic_gpu_search_or_cpu_fallback():
     script = (ROOT / "scripts" / "run_phase_d_molhiv_gpu.sh").read_text(encoding="utf-8")
-    integration_block = script.split("run_seed0_recovery_integration()")[1].split("validate_route_preflight()")[0]
+    integration_block = script.split("run_seed0_recovery_integration()")[1].split("run_pilot_variant()")[0]
     assert "CUDA_VISIBLE_DEVICES=\"${APPROVED_PHYSICAL_GPU_INDEX}\"" in integration_block
     assert "APPROVED_PHYSICAL_GPU_INDEX=1" in script
     assert "--device cuda" in script

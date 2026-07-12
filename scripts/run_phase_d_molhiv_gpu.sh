@@ -11,6 +11,8 @@ GPU_AMENDMENT_FILE="${REPO_ROOT}/configs/molhiv_seed0_gpu_execution_amendment.ya
 GPU_AMENDMENT_VALIDATOR="${REPO_ROOT}/codes/scripts/validate_molhiv_seed0_gpu_amendment.py"
 RECOVERY_APPROVAL_FILE="${REPO_ROOT}/configs/molhiv_seed0_integration_recovery2_approval.yaml"
 RECOVERY_APPROVAL_VALIDATOR="${REPO_ROOT}/codes/scripts/validate_molhiv_seed0_recovery2_approval.py"
+PILOT_APPROVAL_FILE="${REPO_ROOT}/configs/molhiv_pilot_seeds012_approval.yaml"
+PILOT_APPROVAL_VALIDATOR="${REPO_ROOT}/codes/scripts/validate_molhiv_pilot_seeds012_approval.py"
 APPROVED_PHYSICAL_GPU_INDEX=1
 EXPECTED_GPU_NAME="NVIDIA A100-PCIE-40GB"
 LOGICAL_CUDA_DEVICE="cuda:0"
@@ -41,9 +43,9 @@ cd "${REPO_ROOT}"
 
 usage() {
   cat >&2 <<'EOF'
-usage: scripts/run_phase_d_molhiv_gpu.sh {semantic-contract-dry-run|describe-modes|--describe|preprocess-smoke-corrected-k3r6-v3|validate-smoke-corrected-k3r6-v3|preprocess-smoke-reconstruction-r11-v3|validate-smoke-reconstruction-r11-v3|precompute-corrected-k3r6-v3|precompute-reconstruction-r11-v3|validate-corrected-k3r6-v3|validate-reconstruction-r11-v3|preflight-corrected-k3r6-v3|preflight-reconstruction-r11-v3|integration-seed0-v3-recovery2}
+usage: scripts/run_phase_d_molhiv_gpu.sh {semantic-contract-dry-run|describe-modes|--describe|preprocess-smoke-corrected-k3r6-v3|validate-smoke-corrected-k3r6-v3|preprocess-smoke-reconstruction-r11-v3|validate-smoke-reconstruction-r11-v3|precompute-corrected-k3r6-v3|precompute-reconstruction-r11-v3|validate-corrected-k3r6-v3|validate-reconstruction-r11-v3|preflight-corrected-k3r6-v3|preflight-reconstruction-r11-v3|integration-seed0-v3-recovery2|pilot-seeds012-v3}
 
-Full V3 cache modes are cache-build-only approvals. One scoped seed-0 recovery integration mode is enabled; pilot and final modes remain disabled.
+Full V3 cache modes are cache-build-only approvals. One scoped seed-0 recovery integration mode and one exact three-seed pilot mode are enabled; final modes remain disabled.
 EOF
 }
 
@@ -110,6 +112,7 @@ describe_modes() {
   {"mode":"integration-seed0-v3","mode_class":"SUPERSEDED_FAILED_PARTIAL","enabled":false,"device":"none","operation":"disabled","cache_scope":"full_dataset","graph_limit":41127,"training":false,"reason":"failed partial attempt preserved; superseded by integration-seed0-v3-recovery2","replacement":"integration-seed0-v3-recovery2","next_gate":"none"},
   {"mode":"integration-seed0-v3-recovery1","mode_class":"SUPERSEDED_FAILED_PARTIAL_POSTPROCESSING","enabled":false,"device":"none","operation":"disabled","cache_scope":"full_dataset","graph_limit":41127,"training":false,"reason":"failed partial postprocessing attempt preserved; superseded by integration-seed0-v3-recovery2","replacement":"integration-seed0-v3-recovery2","next_gate":"none"},
   {"mode":"integration-seed0-v3-recovery2","mode_class":"ENABLED_INTEGRATION_RECOVERY","enabled":true,"device":"cuda","operation":"three-run seed-0 postprocessing recovery integration","cache_scope":"full_dataset","graph_limit":41127,"training":true,"max_epochs":1,"paper_reproduction":false,"reason":"approved isolated recovery2 of exact base plus corrected K3/R6 plus non-exact R11 reconstruction seed-0 matrix","replacement":"","next_gate":"Manual recovery2 execution"},
+  {"mode":"pilot-seeds012-v3","mode_class":"ENABLED_PILOT","enabled":true,"device":"cuda","operation":"nine-run validation-governed pilot","cache_scope":"full_dataset","graph_limit":41127,"training":true,"max_epochs":50,"paper_reproduction":false,"reason":"approved exact base plus corrected K3/R6 plus non-exact R11 reconstruction seeds 0/1/2 pilot matrix","replacement":"","next_gate":"Manual D.10B pilot execution"},
   {"mode":"legacy-smoke","mode_class":"DISABLED_UNDERDETERMINED","enabled":false,"device":"none","operation":"disabled","cache_scope":"none","graph_limit":0,"training":false,"reason":"unsupported semantics and underdetermined legacy paper model","replacement":"semantic-contract-dry-run","next_gate":"none"},
   {"mode":"smoke-base","mode_class":"FUTURE_GATED","enabled":false,"device":"none","operation":"disabled","cache_scope":"none","graph_limit":0,"training":false,"reason":"performance smoke remains unapproved","replacement":"semantic-contract-dry-run","next_gate":"Seed-0 Integration Approval"},
   {"mode":"smoke-full-cem","mode_class":"HISTORICAL_AUDIT_ONLY","enabled":false,"device":"none","operation":"disabled","cache_scope":"none","graph_limit":0,"training":false,"reason":"historical double-hop implementation cannot be launched from this gate","replacement":"semantic-contract-dry-run","next_gate":"none"},
@@ -161,6 +164,13 @@ validate_gpu_amendment_preflight() {
 validate_recovery_approval_preflight() {
   PYTHONPATH="${REPO_ROOT}/codes:${PYTHONPATH:-}" "${PYTHON_BIN}" "${RECOVERY_APPROVAL_VALIDATOR}" \
     --approval "${RECOVERY_APPROVAL_FILE}" \
+    --preflight-only \
+    --json
+}
+
+validate_pilot_approval_preflight() {
+  PYTHONPATH="${REPO_ROOT}/codes:${PYTHONPATH:-}" "${PYTHON_BIN}" "${PILOT_APPROVAL_VALIDATOR}" \
+    --approval "${PILOT_APPROVAL_FILE}" \
     --preflight-only \
     --json
 }
@@ -401,6 +411,79 @@ run_seed0_recovery_integration() {
   run_seed0_recovery_variant "reconstruction_gine_cc_lenbin_R11" 3 11 "explicit_nonexact_reconstruction"
 }
 
+run_pilot_variant() {
+  local variant="$1"
+  local path_radius="$2"
+  local cycle_radius="$3"
+  local scientific_label="$4"
+  run_molhiv_gpu --track unified_cem --variant "${variant}" --study_id molhiv_pilot_v3_seeds012 --comparison_group_id molhiv_pilot_v3_seeds012 --treatment_axis variant --backbone GINE --protocol_override pilot_v3 --exclude_from_performance_claims --decision_allowed --test_descriptive_only --expected_run_count 9 --scientific_label "${scientific_label}" --require_complete_cache --cache_schema_version 3 --cache_scope full_dataset --seeds 0 1 2 --epochs 50 --checkpoint_every 1 --skip_completed --batch_size 32 --hidden_dim 64 --num_layers 3 --dropout 0.0 --lr 0.001 --weight_decay 0.0 --early_stopping_patience 10 --path_radius "${path_radius}" --cycle_radius "${cycle_radius}" --device cuda --approved_physical_gpu_index "${APPROVED_PHYSICAL_GPU_INDEX}" --physical_gpu_index "${APPROVED_PHYSICAL_GPU_INDEX}" --logical_cuda_index 0 --cuda_visible_devices "${CUDA_VISIBLE_DEVICES}" --gpu_execution_amendment_sha256 "${PILOT_APPROVAL_SHA256}" --gpu_execution_amendment_status validated --cublas_workspace_config "${CUBLAS_WORKSPACE_CONFIG}" --cuda_determinism_policy "${CUDA_DETERMINISM_POLICY}" --cuda_determinism_environment_validated --data_root "${REPO_ROOT}/datasets/ogb" --save_dir "${REPO_ROOT}/results/molhiv/pilot_v3_seeds012" --log_dir "${REPO_ROOT}/logs/molhiv/pilot_v3_seeds012" --cache_root "${REPO_ROOT}/cache/molhiv/prepared_v3" --progress_every 1000
+}
+
+run_pilot_seeds012_v3() {
+  if [[ "${PREFLIGHT_ONLY}" == true ]]; then
+    validate_pilot_approval_preflight
+    cat <<'EOF'
+study_id=molhiv_pilot_v3_seeds012
+comparison_group_id=molhiv_pilot_v3_seeds012
+protocol=pilot_v3
+variants=base,corrected_full_cem_K3_R6,reconstruction_gine_cc_lenbin_R11
+seeds=0,1,2
+expected_run_count=9
+full_training_budget=max_epochs=50 early_stopping_patience=10 checkpoint_every=1
+physical_gpu_index=1
+logical_cuda_device=cuda:0
+cuda_visible_devices=1
+cublas_workspace_config=:4096:8
+cache_identities=corrected_full_cem_K3_R6:fea4abeb95de79d657280cf81a0277f262a5aae8f869a7404cd33098f732a5a8,reconstruction_gine_cc_lenbin_R11:70a7fbccd263eb8c825e53f491ebc432740c7868fd7fee0d43f11b812ea97929
+matrix_variant=base seed=0 epochs=50 path_radius_K=3 cycle_radius_R=6
+matrix_variant=base seed=1 epochs=50 path_radius_K=3 cycle_radius_R=6
+matrix_variant=base seed=2 epochs=50 path_radius_K=3 cycle_radius_R=6
+matrix_variant=corrected_full_cem_K3_R6 seed=0 epochs=50 path_radius_K=3 cycle_radius_R=6
+matrix_variant=corrected_full_cem_K3_R6 seed=1 epochs=50 path_radius_K=3 cycle_radius_R=6
+matrix_variant=corrected_full_cem_K3_R6 seed=2 epochs=50 path_radius_K=3 cycle_radius_R=6
+matrix_variant=reconstruction_gine_cc_lenbin_R11 seed=0 epochs=50 path_radius_K=3 cycle_radius_R=11
+matrix_variant=reconstruction_gine_cc_lenbin_R11 seed=1 epochs=50 path_radius_K=3 cycle_radius_R=11
+matrix_variant=reconstruction_gine_cc_lenbin_R11 seed=2 epochs=50 path_radius_K=3 cycle_radius_R=11
+summary_fixture_rows=3
+aggregate_paired_effect_rows=2
+seed_diagnostic_pair_rows=6
+decision_policy=validation_only_no_test_delta_no_significance_claim_from_n3
+result_root=results/molhiv/pilot_v3_seeds012/
+log_root=logs/molhiv/pilot_v3_seeds012/
+checkpoint_root=results/molhiv/pilot_v3_seeds012/checkpoints/
+learning_curve_path=results/molhiv/learning_curves/pilot_v3_seeds012_learning_curves.csv
+automatic_gpu_selection_allowed=false
+gpu_fallback_allowed=false
+cpu_fallback_allowed=false
+pilot_execution_started=false
+EOF
+    exit 0
+  fi
+  if [[ "${HOST_GPU_PREFLIGHT_ONLY}" == true ]]; then
+    validate_pilot_approval_preflight >/dev/null
+    host_gpu1_preflight
+    exit 0
+  fi
+  export CUDA_DEVICE_ORDER=PCI_BUS_ID
+  export CUDA_VISIBLE_DEVICES="${APPROVED_PHYSICAL_GPU_INDEX}"
+  export CUBLAS_WORKSPACE_CONFIG="${REQUIRED_CUBLAS_WORKSPACE_CONFIG}"
+  export PILOT_APPROVAL_SHA256
+  PILOT_APPROVAL_SHA256="$(sha256sum "${PILOT_APPROVAL_FILE}" | awk '{print $1}')"
+  validate_pilot_approval_preflight
+  require_clean_tracked_worktree
+  print_source_identity
+  host_gpu1_preflight
+  echo "CUDA_DEVICE_ORDER=${CUDA_DEVICE_ORDER}"
+  echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES}"
+  echo "cublas_workspace_config=${CUBLAS_WORKSPACE_CONFIG}"
+  echo "cuda_determinism_environment_validated=true"
+  echo "logical_cuda_device=${LOGICAL_CUDA_DEVICE}"
+  verify_logical_cuda_device
+  run_pilot_variant "base" 3 6 "current_gine_control"
+  run_pilot_variant "corrected_full_cem_K3_R6" 3 6 "corrected_current_evaluation"
+  run_pilot_variant "reconstruction_gine_cc_lenbin_R11" 3 11 "explicit_nonexact_reconstruction"
+}
+
 validate_route_preflight() {
   local route_id="$1"
   PYTHONPATH="${REPO_ROOT}/codes:${PYTHONPATH:-}" "${PYTHON_BIN}" "${APPROVAL_VALIDATOR}" \
@@ -494,6 +577,9 @@ case "${MODE}" in
     ;;
   integration-seed0-v3-recovery2)
     run_seed0_recovery_integration
+    ;;
+  pilot-seeds012-v3)
+    run_pilot_seeds012_v3
     ;;
   legacy-smoke)
     disabled_exit "${MODE}" "DISABLED_UNDERDETERMINED" "underdetermined reconstruction" "legacy paperlike CSGNN settings are unrecovered and unsupported" "semantic-contract-dry-run" "legacy_csgnn_original"

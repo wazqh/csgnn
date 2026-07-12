@@ -1,0 +1,131 @@
+approval_schema_version: 1
+approval_status: approved_three_seed_pilot_only
+approval_scope: exact_nine_run_matrix_only
+
+approved_study_id: molhiv_pilot_v3_seeds012
+approved_comparison_group_id: molhiv_pilot_v3_seeds012
+approved_protocol: pilot_v3
+
+approval_parent_commit: 8e6c6c2b27f8093591ccdecd18704b06afe2e534
+approval_parent_tree: 16321c755c202e5019d6317bc9237bb32ae4a36d
+
+settings_lock_file: configs/molhiv_settings_lock.yaml
+settings_lock_sha256: d3a4a7cc462e788f7c150779b3c04592d55f43e75548e6d694b09cafaf625770
+
+seed0_final_acceptance_path: results/molhiv/integration_v3_seed0_recovery2_postprocessed_v2/final_acceptance_audit_v2.json
+seed0_final_acceptance_sha256: 395cc9c6e4202edcda863021c097b9bd5b717d5784950dd8d81727c846e47588
+
+seed0_idempotence_evidence_path: results/molhiv/integration_v3_seed0_recovery2_postprocessed_v2/postprocessor_generation_evidence_v2.json
+seed0_idempotence_evidence_sha256: 41950001c4fa247541e20939cf2f3a80266097679058be4baf37d9ea07606e06
+
+full_cache_approval_file: configs/molhiv_full_cache_build_approval.yaml
+full_cache_approval_sha256: 202b1c0ab27344e9e455c4562c7e5d36f82b5467e2ea54783ac74da0207d0930
+
+corrected_cache_root: /data3/qhu/CSGNN/cache/molhiv/prepared_v3/bfs_exact_hops_2_3__cc_len3_6_binary_logcount/bf54ae7e5938d1708093e7c098f5aa145e5f7e672879664259b0914e4771306c
+corrected_cache_digest: fea4abeb95de79d657280cf81a0277f262a5aae8f869a7404cd33098f732a5a8
+corrected_cache_manifest_sha256: 4e43b382e025fe3a256cce2d3a1dba8c955697eaa0f5ab1dfe650fbb58d6ab6d
+
+reconstruction_cache_root: /data3/qhu/CSGNN/cache/molhiv/prepared_v3/path_none__cc_len4_11_binary/e4157974ffdfe202dce1445509d0e2a9bf09607b70e055a2de5a088b22bb7e17
+reconstruction_cache_digest: 70a7fbccd263eb8c825e53f491ebc432740c7868fd7fee0d43f11b812ea97929
+reconstruction_cache_manifest_sha256: 66e107fb5b4cc6e58d864c067e34924cc89258879df2a3b021d1bbd0e2068d80
+
+seed0_execution_source_commit: b97354d5a85334c1b7c1b978294c280b77746cbc
+seed0_postprocessing_source_commit: 29c08865497b33c0497e01d3dd77c5cfead8dc5e
+seed0_final_idempotence_source_commit: 8e6c6c2b27f8093591ccdecd18704b06afe2e534
+seed0_execution_bundle_digest: f4fa2be912b15c31d563da96c0bcf8da1476c05ec1ac6b70ca16317989a441be
+seed0_semantic_v2_bundle_digest: 23c57da36940c18edba2d521eb5c1d7ec171ab20710ddb6080c4d4beeabc7ebe
+
+approved_variants:
+  - base
+  - corrected_full_cem_K3_R6
+  - reconstruction_gine_cc_lenbin_R11
+approved_seeds: [0, 1, 2]
+expected_run_count: 9
+
+locked_training_settings:
+  hidden_dim: 64
+  num_gine_layers: 3
+  dropout: 0.0
+  batch_size: 32
+  optimizer: Adam
+  learning_rate: 0.001
+  weight_decay: 0.0
+  scheduler: null
+  warmup: null
+  gradient_clipping: null
+  loss: BCEWithLogitsLoss
+  class_weighting: null
+  maximum_epochs: 50
+  early_stopping_patience: 10
+  minimum_epoch: null
+  checkpoint_every: 1
+  checkpoint_cadence: every_epoch_and_validation_best
+  dataloader_worker_count: 0
+  precision: float32
+  amp_policy: disabled
+  deterministic_settings: set_seed_and_torch_deterministic_algorithms_cublas_workspace_config
+  pooling_readout: global_mean_pool
+  atom_encoder: true
+  bond_encoder: true
+  path_gate_init: 0.1
+  cc_gate_init: 0.1
+  path_aggregation: mean
+  channel_norm: layernorm
+
+selection_policy:
+  selection_metric: valid_rocauc
+  checkpoint_selection_split: valid
+  configuration_selection_source: predefined_approval_and_validation_only
+  test_used_for_configuration_selection: false
+
+test_policy:
+  test_evaluation_policy: exactly_once_after_validation_best_restore
+  test_descriptive_only: true
+  test_used_for_configuration_selection: false
+
+pilot_decision_policy:
+  primary_comparison:
+    treatment_variant: corrected_full_cem_K3_R6
+    control_variant: base
+    decision_source: validation_only
+  secondary_exploratory_comparison:
+    treatment_variant: reconstruction_gine_cc_lenbin_R11
+    control_variant: base
+    decision_source: validation_only
+  paired_seeds: [0, 1, 2]
+  ci_method: student_t_95
+  small_sample_warning: true
+  significance_required: false
+  proceed_candidate_requires:
+    all_three_paired_validation_observations_complete: true
+    valid_mean_delta_gt_zero: true
+    positive_seed_count_gte: 2
+    no_correctness_cache_completion_or_inactive_parameter_blocker: true
+  hold_for_review_when:
+    - valid_mean_delta_gt_zero_but_positive_seed_count_lt_2
+    - execution_provenance_complete_but_variance_unusually_large
+    - efficiency_cost_requires_review
+  stop_candidate_when:
+    - valid_mean_delta_lte_zero
+    - at_least_two_negative_seeds
+    - semantic_completion_or_correctness_blocker_invalidates_comparison
+  test_delta_changes_decision: false
+  final_seed_approval_implied: false
+
+physical_gpu_index: 1
+logical_cuda_device: cuda:0
+cuda_visible_devices: "1"
+cublas_workspace_config: ":4096:8"
+
+result_root: results/molhiv/pilot_v3_seeds012/
+log_root: logs/molhiv/pilot_v3_seeds012/
+checkpoint_root: results/molhiv/pilot_v3_seeds012/checkpoints/
+learning_curve_path: results/molhiv/learning_curves/pilot_v3_seeds012_learning_curves.csv
+
+integration_results_reusable: false
+historical_checkpoints_reusable: false
+
+pilot_approved: true
+final_seed_approved: false
+general_gpu_training_approved: false
+paper_exact_reproduction_approved: false
