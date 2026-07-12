@@ -113,11 +113,13 @@ RUN_FIELDS = [
     "peak_gpu_mem_mb", "peak_cpu_mem_mb", "cache_hit", "cache_miss",
     "edge_index_preserved", "edge_attr_preserved",
     "device", "git_commit", "git_tree_hash", "worktree_dirty", "source_state_digest",
+    "source_git_commit", "source_git_tree", "source_worktree_dirty",
     "approved_physical_gpu_index", "physical_gpu_index", "logical_cuda_index",
     "cuda_visible_devices", "gpu_execution_amendment_sha256", "gpu_execution_amendment_status",
     "cublas_workspace_config", "cuda_determinism_policy", "cuda_determinism_environment_validated",
     "comparison_invariant_config", "comparison_invariant_hash",
-    "training_config_hash", "code_identity_hash", "run_identity_hash", "config_hash",
+    "model_identity_hash", "training_config_hash", "code_identity_hash", "run_identity_hash", "config_hash",
+    "postprocessing_schema_version",
     "checkpoint_dir", "best_checkpoint_sha256", "last_checkpoint_sha256",
     "epochs_run", "last_completed_epoch", "early_stopped", "stop_reason",
     "completion_status", "test_completed", "test_evaluation_policy",
@@ -143,6 +145,7 @@ RUN_FIELDS = [
     "smoke_valid_positive", "smoke_valid_negative",
     "smoke_test_positive", "smoke_test_negative",
     "deterministic_flags", "precision", "amp_mode", "dry_run", "cache_only", "result_row_sha256",
+    "cc_metadata_source", "cc_metadata_source_sha256",
 ]
 
 SUMMARY_FIELDS = study_results.SUMMARY_FIELDS
@@ -194,6 +197,7 @@ MOLHIV_RUNNER_SCHEMA_VERSION = 2
 MOLHIV_MODEL_SCHEMA_VERSION = 2
 MOLHIV_CHECKPOINT_SCHEMA_VERSION = 2
 MOLHIV_COMPLETION_SCHEMA_VERSION = 1
+MOLHIV_POSTPROCESSING_SCHEMA_VERSION = 2
 V3_AUDIT_DERIVED_CC_COUNTS = {
     "bf54ae7e5938d1708093e7c098f5aa145e5f7e672879664259b0914e4771306c": {
         "num_raw_cycle_node_incidences": 706685,
@@ -598,6 +602,7 @@ def checkpoint_identity_fields(
     cache_scope: Any,
 ) -> dict[str, Any]:
     source = run_identity.source
+    model_identity_hash = canonical_json_hash(run_identity.training.canonical_training_config["model"])
     return {
         "checkpoint_schema_version": MOLHIV_CHECKPOINT_SCHEMA_VERSION,
         "runner_schema_version": MOLHIV_RUNNER_SCHEMA_VERSION,
@@ -608,6 +613,7 @@ def checkpoint_identity_fields(
         "worktree_dirty": source.worktree_dirty,
         "source_state_digest": source.source_state_digest,
         "code_identity_hash": run_identity.code_identity_hash,
+        "model_identity_hash": model_identity_hash,
         "contract_implementation_id": contract.implementation_id,
         "contract_implementation_version": contract.implementation_version,
         "training_config_hash": run_identity.training.training_config_hash,
@@ -690,6 +696,7 @@ def save_training_checkpoint(
     state = {
         "run_identity_hash": metadata.get("run_identity_hash", ""),
         "training_config_hash": metadata.get("training_config_hash", metadata.get("config_hash", "")),
+        "model_identity_hash": metadata.get("model_identity_hash", ""),
         "state": metadata.get("run_state", "training"),
         "last_completed_epoch": int(metadata.get("epoch", 0)),
         "best_epoch": int(metadata.get("best_epoch", 0)),
@@ -779,6 +786,7 @@ def write_run_state(path: Path, payload: dict[str, Any]) -> None:
     state = {
         "run_identity_hash": payload.get("run_identity_hash", ""),
         "training_config_hash": payload.get("training_config_hash", ""),
+        "model_identity_hash": payload.get("model_identity_hash", ""),
         "state": payload.get("state", "initialized"),
         "last_completed_epoch": int(payload.get("last_completed_epoch", 0)),
         "best_epoch": int(payload.get("best_epoch", 0)),
@@ -852,6 +860,7 @@ def validate_completion_record(path: Path, run_identity: MolHIVRunIdentity) -> d
         "status": "completed",
         "run_identity_hash": run_identity.run_identity_hash,
         "training_config_hash": run_identity.training.training_config_hash,
+        "model_identity_hash": canonical_json_hash(run_identity.training.canonical_training_config["model"]),
         "code_identity_hash": run_identity.code_identity_hash,
         "git_commit": run_identity.source.git_commit,
         "git_tree_hash": run_identity.source.git_tree_hash,
@@ -898,6 +907,39 @@ def cache_provenance_fields(prep_meta: dict[str, Any], *, commit: str, structura
         "provenance_warning": warning,
         "cache_provenance_status": status,
     }
+
+
+def cc_run_row_metadata(prep_meta: dict[str, Any], *, structural: bool) -> dict[str, Any]:
+    if not structural:
+        return {
+            "num_chordless_cycles": study_results.NOT_APPLICABLE,
+            "num_cp_support_edges": study_results.NOT_APPLICABLE,
+            "num_cc_support_edges": study_results.NOT_APPLICABLE,
+            "num_raw_cycle_node_incidences": study_results.NOT_APPLICABLE,
+            "num_unique_node_length_memberships": study_results.NOT_APPLICABLE,
+            "num_directed_cycle_co_membership_pair_occurrences": study_results.NOT_APPLICABLE,
+            "num_serialized_cc_support_edges": study_results.NOT_APPLICABLE,
+            "cc_count_metadata_semantics_version": study_results.NOT_APPLICABLE,
+            "legacy_num_cc_memberships": study_results.NOT_APPLICABLE,
+            "cc_metadata_source": study_results.NOT_APPLICABLE,
+            "cc_metadata_source_sha256": "",
+        }
+    out = {
+        "num_chordless_cycles": prep_meta.get("num_chordless_cycles", "not_recorded"),
+        "num_cp_support_edges": prep_meta.get("num_cp_support_edges", "not_recorded"),
+        "num_cc_support_edges": prep_meta.get("num_cc_support_edges", "not_recorded"),
+        "num_directed_cycle_co_membership_pair_occurrences": prep_meta.get(
+            "num_directed_cycle_co_membership_pair_occurrences", "not_recorded"
+        ),
+        "num_serialized_cc_support_edges": prep_meta.get("num_serialized_cc_support_edges", prep_meta.get("num_cc_support_edges", "not_recorded")),
+        "cc_count_metadata_semantics_version": prep_meta.get("cc_count_metadata_semantics_version", "not_recorded"),
+        "legacy_num_cc_memberships": prep_meta.get("legacy_num_cc_memberships", "not_recorded"),
+        "cc_metadata_source": prep_meta.get("cc_metadata_source", "cache_manifest"),
+        "cc_metadata_source_sha256": prep_meta.get("cc_metadata_source_sha256", ""),
+    }
+    for key in ("num_raw_cycle_node_incidences", "num_unique_node_length_memberships"):
+        out[key] = prep_meta[key] if key in prep_meta else "not_recorded"
+    return out
 
 
 def epoch_budget_fields(args: argparse.Namespace, protocol: str) -> dict[str, Any]:
@@ -3607,6 +3649,8 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
     cache_fields = cache_provenance_fields(prep_meta, commit=commit, structural=structural_variant)
     budget_fields = epoch_budget_fields(args, protocol)
     effective_cache_status = cache_fields["cache_provenance_status"]
+    model_identity_hash = canonical_json_hash(first_identity.training.canonical_training_config["model"])
+    cc_meta = cc_run_row_metadata(prep_meta, structural=structural_variant)
     for seed in args.seeds:
         run_identity = identities[int(seed)]
         completed_row = existing_completion_policy(args, run_identity)
@@ -3663,6 +3707,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
         write_run_state(run_state_file, {
             "run_identity_hash": run_identity.run_identity_hash,
             "training_config_hash": cfg_hash,
+            "model_identity_hash": model_identity_hash,
             "state": "initialized",
             "last_completed_epoch": 0,
             "best_epoch": 0,
@@ -3925,17 +3970,15 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "pathmask_backend": pathmask_backend,
             "path_enum_backend": path_enum_backend,
             "cycle_enum_backend": cycle_enum_backend,
-            "num_chordless_cycles": prep_meta.get("num_chordless_cycles", 0),
-            "num_cp_support_edges": prep_meta.get("num_cp_support_edges", 0),
-            "num_cc_support_edges": prep_meta.get("num_cc_support_edges", 0),
-            "num_raw_cycle_node_incidences": prep_meta.get("num_raw_cycle_node_incidences", 0),
-            "num_unique_node_length_memberships": prep_meta.get("num_unique_node_length_memberships", 0),
-            "num_directed_cycle_co_membership_pair_occurrences": prep_meta.get(
-                "num_directed_cycle_co_membership_pair_occurrences", 0
-            ),
-            "num_serialized_cc_support_edges": prep_meta.get("num_serialized_cc_support_edges", prep_meta.get("num_cc_support_edges", 0)),
-            "cc_count_metadata_semantics_version": prep_meta.get("cc_count_metadata_semantics_version", ""),
-            "legacy_num_cc_memberships": prep_meta.get("legacy_num_cc_memberships", ""),
+            "num_chordless_cycles": cc_meta["num_chordless_cycles"],
+            "num_cp_support_edges": cc_meta["num_cp_support_edges"],
+            "num_cc_support_edges": cc_meta["num_cc_support_edges"],
+            "num_raw_cycle_node_incidences": cc_meta["num_raw_cycle_node_incidences"],
+            "num_unique_node_length_memberships": cc_meta["num_unique_node_length_memberships"],
+            "num_directed_cycle_co_membership_pair_occurrences": cc_meta["num_directed_cycle_co_membership_pair_occurrences"],
+            "num_serialized_cc_support_edges": cc_meta["num_serialized_cc_support_edges"],
+            "cc_count_metadata_semantics_version": cc_meta["cc_count_metadata_semantics_version"],
+            "legacy_num_cc_memberships": cc_meta["legacy_num_cc_memberships"],
             "cc_feature_payload_consumed": bool(contract.use_ccfeat),
             "cc_edge_payload_consumed": False,
             "path_compile_time_sec": f"{prep_meta.get('path_compile_time_sec', 0.0):.6f}",
@@ -3981,6 +4024,9 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "git_tree_hash": run_identity.source.git_tree_hash,
             "worktree_dirty": run_identity.source.worktree_dirty,
             "source_state_digest": run_identity.source.source_state_digest,
+            "source_git_commit": commit,
+            "source_git_tree": run_identity.source.git_tree_hash,
+            "source_worktree_dirty": run_identity.source.worktree_dirty,
             "approved_physical_gpu_index": getattr(args, "approved_physical_gpu_index", ""),
             "physical_gpu_index": getattr(args, "physical_gpu_index", ""),
             "logical_cuda_index": getattr(args, "logical_cuda_index", ""),
@@ -3990,10 +4036,12 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "cublas_workspace_config": getattr(args, "cublas_workspace_config", ""),
             "cuda_determinism_policy": getattr(args, "cuda_determinism_policy", ""),
             "cuda_determinism_environment_validated": bool(getattr(args, "cuda_determinism_environment_validated", False)),
+            "model_identity_hash": model_identity_hash,
             "training_config_hash": cfg_hash,
             "code_identity_hash": code_hash,
             "run_identity_hash": run_identity.run_identity_hash,
             "config_hash": cfg_hash,
+            "postprocessing_schema_version": MOLHIV_POSTPROCESSING_SCHEMA_VERSION,
             "checkpoint_dir": str(ckpt_dir.resolve()),
             "best_checkpoint_sha256": file_sha256(best_path) if best_path.exists() else "",
             "last_checkpoint_sha256": file_sha256(last_path) if last_path.exists() else "",
@@ -4027,6 +4075,8 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "amp_mode": "disabled",
             "dry_run": False,
             "cache_only": False,
+            "cc_metadata_source": cc_meta["cc_metadata_source"],
+            "cc_metadata_source_sha256": cc_meta["cc_metadata_source_sha256"],
             **budget_fields,
             **param_meta,
             **semantics_meta,
@@ -4044,6 +4094,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "status": "completed",
             "run_identity_hash": run_identity.run_identity_hash,
             "training_config_hash": cfg_hash,
+            "model_identity_hash": model_identity_hash,
             "code_identity_hash": code_hash,
             "git_commit": commit,
             "git_tree_hash": run_identity.source.git_tree_hash,
@@ -4077,6 +4128,7 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
         write_run_state(run_state_file, {
             "run_identity_hash": run_identity.run_identity_hash,
             "training_config_hash": cfg_hash,
+            "model_identity_hash": model_identity_hash,
             "state": "completed",
             "last_completed_epoch": last_completed_epoch,
             "best_epoch": best_epoch,
@@ -4445,6 +4497,13 @@ def paired_effect_output_path(args: argparse.Namespace) -> Path | None:
     return Path(args.save_dir) / f"{study_id}_paired_effects.csv"
 
 
+def paired_effect_seed_diagnostic_output_path(args: argparse.Namespace) -> Path | None:
+    paired_path = paired_effect_output_path(args)
+    if paired_path is None:
+        return None
+    return paired_path.with_name(paired_path.stem + "_seed_diagnostics" + paired_path.suffix)
+
+
 def learning_curve_path(args: argparse.Namespace, runs_path: Path) -> Path:
     molhiv_root = Path(args.save_dir).parents[0] if Path(args.save_dir).name != "molhiv" else Path(args.save_dir)
     out = molhiv_root / "learning_curves"
@@ -4591,6 +4650,13 @@ def main() -> int:
                 study_results.MolHIVComparisonSpec(args.treatment_axis),
             )
             study_results.atomic_write_csv(paired_path, study_results.PAIRED_EFFECT_FIELDS, effect_rows)
+            diagnostic_path = paired_effect_seed_diagnostic_output_path(args)
+            if diagnostic_path is not None:
+                diagnostic_rows = study_results.paired_effect_seed_diagnostic_rows(
+                    merged,
+                    study_results.MolHIVComparisonSpec(args.treatment_axis),
+                )
+                study_results.atomic_write_csv(diagnostic_path, study_results.PAIRED_EFFECT_FIELDS, diagnostic_rows)
         epoch_path = None
         if epoch_rows:
             epoch_path = learning_curve_path(args, runs_path)
@@ -4600,6 +4666,9 @@ def main() -> int:
         print(f"summary={summary_path}")
         if paired_path is not None:
             print(f"paired_effects={paired_path}")
+            diagnostic_path = paired_effect_seed_diagnostic_output_path(args)
+            if diagnostic_path is not None:
+                print(f"paired_effect_seed_diagnostics={diagnostic_path}")
         print(f"cost_manifest={cost_manifest_root(args) / 'phase_d_cost_manifest.csv'}")
     except Exception as exc:
         status = "error"

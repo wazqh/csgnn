@@ -96,6 +96,8 @@ SUMMARY_GROUP_FIELDS = [
     "deterministic_flags", "cublas_workspace_config", "cuda_determinism_policy",
     "cuda_determinism_environment_validated", "precision", "amp_mode",
     "comparison_invariant_hash", "training_config_hash",
+    "integration_only", "exclude_from_final_summary", "exclude_from_performance_claims",
+    "decision_allowed", "decision_status",
 ]
 
 SUMMARY_FIELDS = SUMMARY_GROUP_FIELDS + [
@@ -140,6 +142,10 @@ COST_MANIFEST_FIELDS = [
     "cuda_visible_devices", "gpu_execution_amendment_sha256", "gpu_execution_amendment_status",
     "cublas_workspace_config", "cuda_determinism_policy", "cuda_determinism_environment_validated",
     "completed_run_count", "failed_run_count", "skipped_completed_count",
+    "skip_command_invocation_count", "skipped_completed_run_count",
+    "posthoc_verified_skippable_run_count", "additional_gpu_cost_from_skip",
+    "legacy_skipped_completed_count", "historical_second_execution_skipped_completed_run_count",
+    "historical_second_execution_count_status", "count_basis", "historical_event_reconstruction",
     "actual_total_wall_time_sec", "actual_gpu_hours", "result_path", "summary_path",
     "paired_effect_path", "learning_curve_path",
     "variants", "seeds", "epochs", "patience", "num_runs",
@@ -437,6 +443,7 @@ VARIANT_COMPARISON_TREATMENT_FIELDS = frozenset({
     "num_serialized_cc_support_edges", "cc_count_metadata_semantics_version",
     "legacy_num_cc_memberships", "num_path_support_edges_built",
     "num_path_support_edges_consumed", "source_graph_digest_validation",
+    "cc_metadata_source", "cc_metadata_source_sha256",
 })
 
 VARIANT_COMPARISON_OBSERVATION_FIELDS = frozenset({
@@ -706,39 +713,98 @@ def paired_effect_rows(rows: list[dict[str, Any]], comparison_spec: MolHIVCompar
                     comparison_group_id=comparison_group_id,
                     comparison_spec=comparison_spec,
                 )
-                out.extend(_effect_to_rows(effect))
+                out.extend(_effect_to_rows(effect, include_seed_rows=False))
     return out
 
 
-def _effect_to_rows(effect: dict[str, Any]) -> list[dict[str, Any]]:
+def paired_effect_seed_diagnostic_rows(rows: list[dict[str, Any]], comparison_spec: MolHIVComparisonSpec) -> list[dict[str, Any]]:
+    eligible = [row for row in merge_run_rows_by_identity(rows) if summary_eligible(row)]
+    if not eligible:
+        return []
+    out: list[dict[str, Any]] = []
+    groups = sorted({(str(row["study_id"]), str(row["comparison_group_id"])) for row in eligible})
+    for study_id, comparison_group_id in groups:
+        variants = sorted({_variant_name(row) for row in eligible if row["study_id"] == study_id and row["comparison_group_id"] == comparison_group_id})
+        if "base" not in variants:
+            continue
+        for treatment_variant in variants:
+            if treatment_variant == "base":
+                continue
+            effect = paired_delta_ci(
+                eligible,
+                treatment_variant=treatment_variant,
+                control_variant="base",
+                metric_field="valid_value",
+                study_id=study_id,
+                comparison_group_id=comparison_group_id,
+                comparison_spec=comparison_spec,
+            )
+            test_effect = paired_delta_ci(
+                eligible,
+                treatment_variant=treatment_variant,
+                control_variant="base",
+                metric_field="test_value",
+                study_id=study_id,
+                comparison_group_id=comparison_group_id,
+                comparison_spec=comparison_spec,
+            )
+            test_by_seed = {str(item["seed"]): item for item in test_effect.get("per_seed", [])}
+            for seed_row in effect.get("per_seed", []):
+                row = _seed_diagnostic_row(effect, seed_row)
+                test_seed = test_by_seed.get(str(seed_row["seed"]), {})
+                row.update({
+                    "test_paired_n": test_effect.get("test_paired_n", ""),
+                    "test_descriptive_paired_n": test_effect.get("test_descriptive_paired_n", ""),
+                    "test_descriptive_only": test_effect.get("test_descriptive_only", True),
+                    "test_used_for_configuration_selection": test_effect.get("test_used_for_configuration_selection", False),
+                    "test_value": test_seed.get("treatment_value", ""),
+                    "test_control_value": test_seed.get("control_value", ""),
+                    "test_delta": test_seed.get("delta", ""),
+                    "decision_status": NOT_APPLICABLE,
+                })
+                out.append(row)
+    return out
+
+
+def _effect_to_rows(effect: dict[str, Any], *, include_seed_rows: bool = True) -> list[dict[str, Any]]:
     out = []
-    for seed_row in effect.pop("per_seed"):
-        treatment = seed_row["treatment_row"]
-        row = {field: "" for field in PAIRED_EFFECT_FIELDS}
-        row.update({
-            "row_type": "seed",
-            "study_id": effect["study_id"],
-            "comparison_group_id": effect["comparison_group_id"],
-            "protocol": treatment.get("protocol", ""),
-            "treatment_axis": effect["treatment_axis"],
-            "metric": effect["metric"],
-            "treatment_variant": effect["treatment_variant"],
-            "control_variant": effect["control_variant"],
-            "seed": seed_row["seed"],
-            "treatment_value": seed_row["treatment_value"],
-            "control_value": seed_row["control_value"],
-            "delta": seed_row["delta"],
-            "code_identity_hash": treatment.get("code_identity_hash", ""),
-            "runner_schema_version": treatment.get("runner_schema_version", ""),
-            "model_schema_version": treatment.get("model_schema_version", ""),
-            "comparison_validation_status": effect["comparison_validation_status"],
-        })
-        out.append(row)
+    per_seed = effect.pop("per_seed")
+    if include_seed_rows:
+        for seed_row in per_seed:
+            out.append(_seed_diagnostic_row(effect, seed_row))
     aggregate = {field: "" for field in PAIRED_EFFECT_FIELDS}
     aggregate.update({key: value for key, value in effect.items() if key in PAIRED_EFFECT_FIELDS})
     aggregate.update({"row_type": "aggregate", "comparison_validation_status": effect["comparison_validation_status"]})
     out.append(aggregate)
     return out
+
+
+def _seed_diagnostic_row(effect: dict[str, Any], seed_row: dict[str, Any]) -> dict[str, Any]:
+    treatment = seed_row["treatment_row"]
+    row = {field: "" for field in PAIRED_EFFECT_FIELDS}
+    row.update({
+        "row_type": "seed_diagnostic",
+        "study_id": effect["study_id"],
+        "comparison_group_id": effect["comparison_group_id"],
+        "protocol": treatment.get("protocol", ""),
+        "treatment_axis": effect["treatment_axis"],
+        "metric": effect["metric"],
+        "treatment_variant": effect["treatment_variant"],
+        "control_variant": effect["control_variant"],
+        "seed": seed_row["seed"],
+        "treatment_value": seed_row["treatment_value"],
+        "control_value": seed_row["control_value"],
+        "delta": seed_row["delta"],
+        "comparison_invariant_hash": effect.get("comparison_invariant_hash", ""),
+        "code_identity_hash": treatment.get("code_identity_hash", ""),
+        "runner_schema_version": treatment.get("runner_schema_version", ""),
+        "model_schema_version": treatment.get("model_schema_version", ""),
+        "comparison_validation_status": effect["comparison_validation_status"],
+        "valid_paired_n": effect.get("valid_paired_n", ""),
+        "small_sample_warning": effect.get("small_sample_warning", True),
+        "decision_status": effect.get("decision_status", NOT_APPLICABLE),
+    })
+    return row
 
 
 def classify_validation_effect(effect: dict[str, Any]) -> str:
@@ -939,6 +1005,9 @@ def actual_cost_records(
             "completed_run_count": completed,
             "failed_run_count": failed,
             "skipped_completed_count": skipped,
+            "skip_command_invocation_count": 1 if skipped else 0,
+            "skipped_completed_run_count": skipped,
+            "additional_gpu_cost_from_skip": 0.0,
             "actual_total_wall_time_sec": total_wall,
             "actual_gpu_hours": total_wall / 3600.0,
             "result_path": str(result_path),

@@ -525,8 +525,10 @@ Test statistics are computed separately as descriptive fields with
 K/R, hidden dimensions, dropout, epoch budget, or Go/No-Go status.
 
 Paired treatment-effect exports are study-specific:
-`<result_root>/<study_id>_paired_effects.csv`. They include per-seed rows and
-aggregate rows for validation effects and descriptive test effects. Validation
+`<result_root>/<study_id>_paired_effects.csv`. The canonical file contains one
+aggregate row per treatment-vs-control comparison; seed-level diagnostics are
+written separately as `<study_id>_paired_effect_seed_diagnostics.csv` when
+retained. Validation
 aggregate fields include `valid_paired_n`, `valid_mean_delta`, delta sample
 standard deviation, stderr, Student-t 95% CI, and positive/negative/zero seed
 counts. Test aggregate fields use the `_descriptive` suffix and are marked
@@ -554,7 +556,8 @@ actual wall time and GPU hours, result/summary/effect/learning-curve paths, and
 terminal status. Adding a plan does not erase actuals, rerunning updates is
 idempotent, completed records cannot regress to planned, failed records cannot
 become completed without completion evidence, and `skipped_completed` adds no
-new GPU cost.
+new GPU cost. Skip accounting keeps command invocations, individually skipped
+run identities, and posthoc completion scans as separate quantities.
 
 ## Phase D Files
 
