@@ -1,0 +1,466 @@
+schema:
+  name: csgnn_paper_mainline
+  version: 1
+  phase: D.11A
+  purpose: theory-aligned CSGNN mainline and experiment design lock
+
+source_lineage:
+  branch: paper-mainline/chordless-witness-v1
+  parent_commit: 9f57617dfb49b30ca9d2cefeb6f9dced01fb593d
+  parent_tree: 9578732215df8fc127708c968a2b77834b385af0
+  approved_scope: MolHIV three-seed pilot only
+  historical_pilot_snapshot: results/csgnn/paper_mainline_audit/molhiv_v3_negative_pilot_snapshot.json
+  historical_pilot_inventory: results/csgnn/paper_mainline_audit/molhiv_v3_negative_pilot_inventory.sha256
+
+theory_contract:
+  chordless_path_global_determinacy:
+    status: true_but_trivial
+    reason: every original edge is a length-1 chordless path
+    used_as_primary_expressiveness_claim: false
+  shortest_walk_is_chordless:
+    status: accepted
+    role: metric foundation
+  chordless_geodesic_distance:
+    definition: minimum length among chordless paths joining two vertices
+    relation_to_graph_distance: exactly_equal
+  exact_hop_strata:
+    definition: "S_j(v) = {u : d_G(u,v)=j}"
+    recoverable_from_chordless_paths: true
+    implementation_allowed:
+      - truncated_bfs
+      - equivalent_exact_distance_algorithm
+  flat_cp_aggregation:
+    allowed_in_main_model: false
+    reason: loses distance strata and can collapse P4 and K1,3 when k exceeds diameter
+  stratified_refinement:
+    claim: stratified CSGNN refines shortest-path k-hop message passing
+    relation: non_strict_refinement
+    assumptions:
+      - injective multiset aggregation
+      - injective update
+      - exact per-hop strata
+  strictness:
+    unconditional_general_claim_allowed: false
+    allowed_only_when: explicit cycle encoding is verified to separate a concrete graph family
+    empirical_claim_type: conditional_empirical_separation
+  prohibited_claims:
+    - chordless paths alone strictly surpass k-hop GNNs
+    - universally stronger than 3-WL
+    - minimal sufficient topological basis
+    - every chord is uninformative
+    - universal benefit on all graph domains
+    - predictive SOTA validates a theorem
+
+claim_boundaries:
+  exact_paper_reproduction_82_22:
+    allowed: false
+  strict_chordless_path_only_advantage:
+    allowed: false
+  strict_cycle_advantage:
+    allowed_only_after_deterministic_encoding_audit: true
+  external_mean_std_paired_test:
+    allowed: false
+
+topology_contract:
+  original_edges_retained:
+    required: true
+  original_edge_message_passing:
+    required: true
+    default_backbone: GINE
+  physical_edge_deletion:
+    allowed: false
+  chemical_bond_removal_claim:
+    allowed: false
+  pruned_object: structural_witnesses
+  required_mainline_wording: CSGNN retains all original graph edges and prunes only redundant higher-order structural witnesses.
+  future_model_without_original_edge_message_passing:
+    mainline_validator_must_fail: true
+
+path_contract:
+  main_name: geodesic_hop_strata
+  theoretical_interpretation: exact-hop strata witnessed by shortest chordless paths
+  implementation: exact shortest-path layers
+  implementation_rationale: truncated BFS is allowed because the corrected theorem proves exact equivalence between geodesic chordless-path distance and ordinary graph distance
+  allowed_hops:
+    start: 2
+    reason: hop 1 is already handled by original-edge GINE
+  representation: per_hop_endpoint_multisets
+  aggregation:
+    main: GIN-style sum aggregation
+    requires_hop_specific_or_hop-conditioned_projection: true
+    empty_support_update: exact_zero
+  distance_flattening:
+    allowed: false
+  path_sequence_lstm:
+    allowed: false
+  exhaustive_induced_path_enumeration:
+    required_for_main_model: false
+  allowed_names:
+    - stratified chordless-path aggregation
+    - chordless-geodesic strata
+    - exact-hop geodesic aggregation
+  forbidden_implication: endpoint supports differ from shortest-path KPGNN
+
+cycle_contract:
+  main_representation: chordless_cycle_witness_incidence
+  witness_definition: canonical induced cycle of length 3..R
+  radius_R_selected: false
+  canonicalization:
+    invariant_to:
+      - cyclic rotation
+      - orientation reversal
+    duplicate_witnesses: forbidden
+  stored_structural_objects_for_future_schema:
+    - cycle_node_incidence COO
+    - cycle length
+    - canonical cycle identity local to graph
+    - optional ordered cycle-edge references when edge-feature aggregation is enabled
+    - per-graph cycle offsets for batching
+  main_cycle_token_at_neural_layer_t: "z_C^(t) = PHI_cycle(SUM_{u in C} PSI_node(h_u^(t)), SUM_{e in E(C)} PSI_edge(e), length_embedding(|C|))"
+  node_cycle_message: "m_CC,v^(t) = SUM_{C containing v} PSI_incidence(z_C^(t))"
+  required_properties:
+    permutation_invariant_at_graph_level: true
+    rotation_reversal_invariant_at_witness_level: true
+    multiplicity_preserving: true
+    cycle_identity_retained_until_node_incidence_aggregation: true
+    zero_incident_cycles_update: exact_zero
+    no_constant_leakage_for_unsupported_nodes: true
+    no_serialized_clique_style_cc_edge_payload_unless_future_contract_consumes_it: true
+  main_injection: per GNN layer
+  main_normalization: LayerNorm after structural projection
+  main_gate:
+    type: learnable scalar or vector gate
+    function_class_must_permit_zero_contribution: true
+  length_bin_encoding:
+    role: ablation_only
+    main_model_allowed: false
+  count_log_count_encoding:
+    role: ablation_only
+  LSTM:
+    allowed: false
+
+fusion_contract:
+  intended_future_computation:
+    edge_state: GINE_t(h^(t), original edge_index, original edge_attr)
+    path_state: SUM_{j=2..K} gate_path,j * HopAdapter_j(h^(t), S_j)
+    cycle_state: gate_cycle * CycleWitnessAdapter_t(h^(t), cycle incidence)
+    next_state: h^(t+1) = ResidualUpdate_t(h^(t), edge_state, path_state, cycle_state)
+  requirements:
+    original_edge_channel_always_active: true
+    structural_channels_are_additions_not_replacements: true
+    path_cycle_treatment_independently_disableable: true
+    zero_structural_support_produces_exact_base_behavior_at_node: true
+    all_treatment_variants_share_same_base_gine_stack: true
+    no_post_backbone_only_structural_injection_in_main_model: true
+    parameter_matched_base_available_for_final_ablations: true
+    active_inactive_parameter_accounting_mandatory: true
+  implemented_in_D11A: false
+
+model_variants:
+  base_gine:
+    edge_channel: true
+    hop_channel: false
+    cycle_witness_channel: false
+    training_approved: false
+  hop_gine_geodesic:
+    edge_channel: true
+    hop_channel: true
+    cycle_witness_channel: false
+    scientific_role: shortest-path KPGNN-equivalent neural baseline
+    training_approved: false
+  cc_witness_gine:
+    edge_channel: true
+    hop_channel: false
+    cycle_witness_channel: true
+    scientific_role: cycle contribution relative to Base
+    training_approved: false
+  full_csgnn_geodesic_cc:
+    edge_channel: true
+    hop_channel: true
+    cycle_witness_channel: true
+    scientific_role: main proposed method
+    training_approved: false
+  parameter_matched_base_gine:
+    role: capacity control
+    edge_channel: true
+    hop_channel: false
+    cycle_witness_channel: false
+    training_approved: false
+  future_ablations:
+    - cc_length_binary
+    - cc_length_binary_logcount
+    - all_simple_cycle_witness
+    - cycle_basis_witness
+    - minimum_cycle_basis_witness
+    - random_count_matched_cycle_witness
+    - shuffled_cycle_incidence
+    - RDKit ring witness when dependency/protocol is available
+    - mean-normalized cycle incidence
+    - single post-backbone cycle injection
+  ablations_are_not_mainline_variants: true
+
+deprecated_variants:
+  corrected_full_cem_K3_R6:
+    historical_or_negative_reference: true
+    approved_for_new_training: false
+    approved_for_final_seeds: false
+    paper_mainline_variant: false
+  reconstruction_gine_cc_lenbin_R11:
+    historical_or_negative_reference: true
+    approved_for_new_training: false
+    approved_for_final_seeds: false
+    paper_mainline_variant: false
+  full_cem_bfs_cc:
+    historical_or_negative_reference: true
+    approved_for_new_training: false
+    approved_for_final_seeds: false
+    paper_mainline_variant: false
+  paperlike_gin_cc_R11:
+    historical_or_negative_reference: true
+    approved_for_new_training: false
+    approved_for_final_seeds: false
+    paper_mainline_variant: false
+  legacy_csgnn_original:
+    historical_or_negative_reference: true
+    approved_for_new_training: false
+    approved_for_final_seeds: false
+    paper_mainline_variant: false
+  implementation_deletion_approved: false
+  historical_artifact_mutation_approved: false
+
+deterministic_experiments:
+  stage: D.11C
+  must_complete_before_neural_pilot: true
+  required_methods:
+    - 1-WL
+    - flat-CP refinement
+    - shortest-path k-hop refinement
+    - stratified-CP refinement
+    - CC-length refinement
+    - CC-witness-incidence refinement
+    - full stratified-CP + CC-witness refinement
+  required_cases:
+    P4_vs_K1_3:
+      flat_CP: fails under the documented k condition
+      stratified_CP: preserves hop separation
+    Graph8c:
+      all_non_isomorphic_graphs: true
+      exact_deterministic_signatures: true
+      failure_pairs: true
+      no_neural_embedding_threshold: true
+    EXP_pairs:
+      required: true
+    strongly_regular_graph_families:
+      required: true
+    Shrikhande_vs_4x4_rook_graph:
+      required: true
+      required_prior_audit: Determine exactly which cycle encoding distinguishes the pair.
+      do_not_assume_length_bins_distinguish_it: true
+  per_encoding_report_fields:
+    - distinguished_or_not
+    - stable_deterministic_signature
+    - witness_counts
+    - per_node_incidence_signatures
+    - runtime
+    - memory
+  strictness_claim_enabled: false
+
+coverage_cost_selection:
+  label_free: true
+  candidate_K:
+    - 2
+    - 3
+    - 4
+  candidate_R:
+    - 4
+    - 5
+    - 6
+    - 8
+    - 10
+  historical_k11_automatic_default_allowed: false
+  compute_fields:
+    - number of exact-hop support pairs per hop
+    - number of chordless-cycle witnesses per length
+    - raw node-cycle incidences
+    - unique node-length memberships
+    - graph count with zero cycle witnesses
+    - median/p90/p95/p99/max witnesses per graph
+    - preprocessing wall time
+    - peak CPU RSS
+    - cache bytes
+    - serialization time
+    - validation time
+  selection_rule_predeclared: true
+  K_rule: choose the first coverage-cost elbow that adds less than 5% new reachable endpoint coverage relative to the previous K
+  R_rule: choose the smallest R covering at least 95% of node-cycle incidences observed up to the maximum candidate subject to p99 witness count within memory budget, no graph exceeding the explicit safety cap, and preprocessing estimate within the dataset budget
+  forbidden_inputs:
+    - labels
+    - validation metrics
+    - test metrics
+  audit_file_required: true
+  complete: false
+
+neural_experiment_stages:
+  stage_1_zinc_12k_pilot:
+    approved: false
+    variants:
+      - base_gine
+      - hop_gine_geodesic
+      - cc_witness_gine
+      - full_csgnn_geodesic_cc
+    seeds:
+      - 0
+      - 1
+      - 2
+    primary_comparison:
+      treatment: full_csgnn_geodesic_cc
+      control: hop_gine_geodesic
+    secondary_comparisons:
+      - treatment: hop_gine_geodesic
+        control: base_gine
+      - treatment: cc_witness_gine
+        control: base_gine
+    metric:
+      name: MAE
+      direction: lower_is_better
+    decision:
+      validation_only: true
+      test_descriptive_only: true
+      proceed_candidate_only_when:
+        - all three paired validation observations complete
+        - primary validation mean improvement is favorable for the ZINC metric
+        - at least 2/3 paired seeds improve
+        - no cache/completion/parameter-activity/cost blocker
+  stage_2_pruning_specificity_zinc:
+    approved: false
+    run_only_if_stage_1_passes: true
+    comparisons:
+      - no cycle witness
+      - chordless-cycle witness
+      - all simple cycles up to the same R
+      - cycle basis
+      - minimum cycle basis
+      - random count-matched witnesses
+      - shuffled incidence
+      - length-bin ablation
+  stage_3_bace_bbbp:
+    approved: false
+    run_only_after_stage_1_passes: true
+    fixed_splits: true
+    predefined_seed_count: 5-10
+    tune_on_test: false
+  stage_4_molhiv:
+    approved: false
+    run_only_after_zinc_validates_new_witness_architecture: true
+    old_molhiv_negative_pilot_reusable_as_positive_or_final_observation: false
+  stage_5_molpcba_scaling:
+    approved: false
+    run_only_after:
+      - compiler scaling audit
+      - storage estimate
+      - bounded subset tests
+      - explicit large-scale approval
+
+statistical_policy:
+  pilot:
+    seed_count: 3
+    directional_decision_only: true
+    significance_claim_allowed: false
+    report_fields:
+      - all seed values
+      - paired validation deltas
+      - mean
+      - std
+      - stderr
+      - small-sample CI
+      - positive/negative/zero counts
+  final:
+    minimum_predefined_seeds_or_paired_folds: 10
+    same_split_and_seeds_for_internal_variants: true
+    paired_test_selected_before_results:
+      - paired bootstrap
+      - permutation test
+      - Wilcoxon
+    effect_size_and_confidence_interval_required: true
+    test_untouched_until_final_configuration_selection: true
+  forbidden:
+    paired_test_against_external_mean_std_only: true
+    significance_from_n3: true
+  boldface_only_actual_best_by_table_definition: true
+
+efficiency_policy:
+  structural_preprocessing:
+    - wall time
+    - CPU time
+    - peak CPU RSS
+    - witness count
+    - incidence count
+    - cache bytes
+  training:
+    - one-time cache load
+    - time per epoch
+    - total train time
+    - peak GPU memory
+  inference:
+    - latency
+    - throughput
+    - peak GPU memory
+  amortized:
+    - preprocessing + N repeated runs
+    - break-even number of runs
+  training_only_time_as_total_cost_allowed: false
+  unsupported_historical_cost_claims:
+    - MolPCBA preprocessing takes seven minutes
+    - full training takes two hours
+
+qualitative_case_studies:
+  required_future_molecules:
+    - naphthalene
+    - one fused bicyclic example such as decalin
+    - 3-5 examples from BACE or BBBP
+  visualization_contract:
+    black_solid_edges: all original molecular bonds
+    colored_cycle_outlines_tokens: selected chordless-cycle witnesses
+    gray_dashed_outlines: excluded chorded higher-order cycle witnesses
+    node_to_cycle_incidence: explicitly shown
+  required_caption_statement: No molecular bond is removed; only redundant higher-order witnesses are excluded.
+  forbidden_claim: an excluded bond is chemically unimportant
+
+review_response_map:
+  chemically_meaningful_chord_edges_may_be_removed:
+    resolution: original edges always retained; witness pruning only; molecule case study required
+  statistical_significance_and_small_gains:
+    resolution: paired internal seeds/folds; full seed-level disclosure; no invalid comparison to external mean+/-std; final minimum 10 seeds
+  modern_baselines_missing:
+    resolution: future benchmark plan includes GINE/GatedGCN, GPS, one reproducible path model, and one reproducible cycle/subgraph model
+  LSTM_confounds_ZINC:
+    resolution: no LSTM in main model; legacy LSTM appendix-only
+  preprocessing_cost_omitted:
+    resolution: separate preprocessing/cache/training/inference/amortized accounting
+  large_scale_datasets_missing:
+    resolution: subset scaling gate before MolPCBA; no unsupported promise
+  implementation_symbols_unclear:
+    resolution: machine-readable contract for every channel, aggregation, fusion, zero-support behavior, and output identity
+
+implementation_gates:
+  semantic_lock_complete: true
+  theory_alignment_complete: true
+  topology_preservation_complete: true
+  path_contract_complete: true
+  cycle_witness_contract_complete: true
+  experiment_design_complete: true
+  implementation_complete: false
+  deterministic_experiments_complete: false
+  coverage_cost_complete: false
+  neural_training_approved: false
+
+execution_approvals:
+  implement_new_model: false
+  create_new_cache_schema: false
+  enumerate_cycles: false
+  load_datasets: false
+  invoke_cuda: false
+  train_or_evaluate: false
+  modify_historical_results: false
+  edit_manuscript: false
+  merge_branches: false

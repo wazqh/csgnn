@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 REQUIRED_TEST_FILES = {
+    "test_csgnn_paper_mainline.py",
     "test_molhiv_settings_lock.py",
 }
 
