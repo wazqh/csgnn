@@ -265,8 +265,20 @@ def test_implementation_complete_remains_false():
 def test_neural_model_implemented_is_recorded():
     gate = _gate()
     assert gate["neural_model_implemented"] is True
-    assert gate["real_dataset_adapter_implemented"] is False
-    assert gate["real_dataset_cache_build_approved"] is False
+    assert gate["real_dataset_neural_adapter_implemented"] is True
+    assert gate["real_dataset_cache_build_approved"] is True
+    assert gate["full_v4_cache_complete"] is True
+    assert gate["full_v4_cache_strictly_validated"] is True
+    assert gate["tiny_cpu_integration_complete"] is True
+    assert gate["implementation_complete"] is False
+    assert gate["prediction_head_implemented"] is False
+    assert gate["training_runner_implemented"] is False
+    assert gate["gpu_execution_approved"] is False
+    assert gate["neural_training_approved"] is False
+    assert gate["paper_exact_reproduction_approved"] is False
+    assert gate["selected_zinc_K"] == 4
+    assert gate["selected_zinc_R"] == 6
+    assert gate["accepted_zinc_cache_acceptance_path"] == "configs/csgnn_zinc_v4_cache_acceptance_v2.yaml"
 
 
 def test_structural_compiler_v4_complete_is_recorded():

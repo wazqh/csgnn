@@ -49,6 +49,11 @@ def main(argv: list[str] | None = None) -> int:
             "implementation_complete": False,
             "deterministic_experiments_complete": False,
             "coverage_cost_complete": False,
+            "real_dataset_neural_adapter_implemented": False,
+            "real_dataset_cache_build_approved": False,
+            "full_v4_cache_complete": False,
+            "full_v4_cache_strictly_validated": False,
+            "tiny_cpu_integration_complete": False,
             "neural_training_approved": False,
             "error": str(exc),
         }
