@@ -1,0 +1,149 @@
+audit_schema:
+  name: csgnn_zinc_coverage_cost_v1
+  version: 1
+  phase: D.11E
+  purpose: label_free_zinc_12k_structural_coverage_cost_selection
+
+source_lineage:
+  expected_branch: paper-mainline/zinc-coverage-cost-v1
+  expected_parent_commit: a41c182f17c9ac73e4527f057ea999e94d25da93
+  dataset_id: ZINC-12K
+  dataset_implementation: torch_geometric.datasets.ZINC
+  dataset_root_candidates:
+    - data/ZINC
+    - datasets/ZINC
+    - datasets/zinc
+    - cache/ZINC
+    - cache/zinc
+  subset_flag: true
+  automatic_download_allowed: false
+
+dataset_contract:
+  expected_logical_dataset: ZINC subset / ZINC-12K
+  split_names:
+    - train
+    - validation
+    - test
+  split_name_aliases:
+    validation: val
+  labels_allowed: false
+  node_features_used_for_extraction: false
+  edge_features_used_for_extraction: false
+
+label_firewall:
+  forbidden_fields:
+    - y
+    - label
+    - target
+    - mae
+    - validation_metric
+    - test_metric
+  labels_accessed: false
+  metrics_accessed: false
+
+compiler_contract:
+  compiler_id: csgnn_structural_compiler_v4
+  compiler_config: configs/csgnn_structural_compiler_v4.yaml
+  K_max: 4
+  R_max: 10
+  one_pass_max_compilation: true
+  derive_lower_candidates_by_filtering: true
+
+candidate_grid:
+  K_candidates:
+    - 2
+    - 3
+    - 4
+  R_candidates:
+    - 4
+    - 5
+    - 6
+    - 8
+    - 10
+  K_max: 4
+  R_max: 10
+
+selection_split: train
+
+reporting_splits:
+  - validation
+  - test
+
+path_coverage_definition:
+  numerator: sum_graph cumulative_hop_pair_count_K
+  denominator: sum_graph cumulative_hop_pair_count_Kmax
+  zero_denominator_status: no_long_range_pairs
+  incremental_threshold: 0.05
+
+cycle_coverage_definition:
+  numerator: sum_graph cumulative_cycle_incidences_R
+  denominator: sum_graph cumulative_cycle_incidences_Rmax
+  zero_denominator_status: no_cycles_in_candidate_range
+  coverage_threshold: 0.95
+
+selection_rule:
+  K_rule: first_increment_below_0.05_else_max_candidate
+  R_rule: smallest_R_covering_0.95_incidence_else_Rmax
+  selection_uses_split: train
+  validation_test_can_report_only_after_train_selection: true
+  labels_or_metrics_allowed: false
+
+compiler_budget_policy:
+  source: configs/csgnn_structural_compiler_v4.yaml
+  no_budget_increase_after_observing_graphs: true
+  incomplete_train_graph_blocks_selection: true
+
+serialization_sampling_policy:
+  cache_scope: audit_only_nonreusable
+  first_train_graphs: 64
+  top_payload_train_graphs: 64
+  sha_selected_train_graphs: 128
+  max_unique_sample_count: 256
+  remove_temporary_artifacts_after_measurement: true
+  prohibited_cache_root: cache/csgnn/prepared_v4
+
+telemetry_policy:
+  semantic_hash_excludes_timing: true
+  record_process_wall_cpu_peak_rss: true
+  aggregate_splits:
+    - train
+    - validation
+    - test
+    - all
+
+output_policy:
+  output_root: results/csgnn/zinc_coverage_cost_v1
+  semantic_outputs:
+    - zinc_source_audit.json
+    - graph_structure_records.csv
+    - path_coverage_by_K.csv
+    - cycle_coverage_by_R.csv
+    - selected_structure_config.json
+    - cross_split_structure_report.json
+    - serialization_sample_report.json
+    - future_cache_size_estimate.json
+    - coverage_cost_semantic_manifest.json
+    - coverage_cost_gate.json
+  telemetry_outputs:
+    - graph_compiler_telemetry.csv
+    - aggregate_runtime_telemetry.json
+    - compiler_budget_events.csv
+
+execution_approvals:
+  inspect_existing_local_zinc_source: true
+  read_graph_topology: true
+  inspect_official_split_membership: true
+  cpu_only_v4_structural_compilation: true
+  write_ignored_structural_audit_outputs: true
+  temporary_audit_serialization: true
+  automatic_dataset_download: false
+  access_labels_or_targets: false
+  access_validation_or_test_metrics: false
+  construct_neural_model: false
+  construct_optimizer: false
+  invoke_cuda: false
+  invoke_nvidia_smi: false
+  train_or_evaluate: false
+  create_reusable_training_cache: false
+  write_prepared_v4_cache: false
+  approve_neural_training: false
