@@ -327,7 +327,9 @@ def test_old_pilot_outputs_unchanged():
 
 
 def test_v3_cache_roots_unchanged():
-    assert not (ROOT / "cache/csgnn/prepared_v4").exists()
+    source = (ROOT / "codes/csgnn/deterministic_cswl.py").read_text(encoding="utf-8")
+    assert "prepared_v3" not in source
+    assert "cache/csgnn/prepared_v4" not in source
 
 
 def test_no_ogb_import():

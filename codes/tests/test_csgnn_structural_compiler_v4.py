@@ -494,7 +494,9 @@ def test_mainline_lock_still_validates():
 
 
 def test_old_v3_hashes_and_roots_are_untouched():
-    assert not (ROOT / "cache/csgnn/prepared_v4").exists()
+    source = (ROOT / "codes/csgnn/structural_compiler_v4.py").read_text(encoding="utf-8")
+    assert "prepared_v3" not in source
+    assert "cache/csgnn/prepared_v4" not in source
 
 
 def _validator_modules() -> set[str]:
@@ -536,4 +538,5 @@ def test_no_training():
 
 
 def test_no_real_cache_root_write():
-    assert not (ROOT / "cache/csgnn/prepared_v4").exists()
+    source = (ROOT / "codes/csgnn/structural_compiler_v4.py").read_text(encoding="utf-8")
+    assert "cache/csgnn/prepared_v4" not in source

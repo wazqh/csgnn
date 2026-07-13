@@ -267,7 +267,7 @@ def test_032_wrong_accepted_root_rejected():
     approval = _approval()
     approval["accepted_selection_root"] = "results/csgnn/zinc_coverage_cost_v1/accepted_after_provision"
     try:
-        builder.build_zinc_v4_cache(root=default_zinc_v4_cache_root(), approval=approval, preflight_only=True)
+        builder.build_zinc_v4_cache(root=_tmp("wrong_accepted_root") / "final", approval=approval, preflight_only=True)
     except PermissionError:
         return
     raise AssertionError("wrong accepted root passed")
@@ -281,7 +281,7 @@ def test_034_wrong_k_rejected():
     approval = _approval()
     approval["selected_K"] = 3
     try:
-        builder.build_zinc_v4_cache(root=default_zinc_v4_cache_root(), approval=approval, preflight_only=True)
+        builder.build_zinc_v4_cache(root=_tmp("wrong_k") / "final", approval=approval, preflight_only=True)
     except PermissionError:
         return
     raise AssertionError("wrong K passed")
@@ -291,7 +291,7 @@ def test_035_wrong_r_rejected():
     approval = _approval()
     approval["selected_R"] = 5
     try:
-        builder.build_zinc_v4_cache(root=default_zinc_v4_cache_root(), approval=approval, preflight_only=True)
+        builder.build_zinc_v4_cache(root=_tmp("wrong_r") / "final", approval=approval, preflight_only=True)
     except PermissionError:
         return
     raise AssertionError("wrong R passed")
@@ -301,7 +301,7 @@ def test_036_wrong_semantic_sha_rejected():
     approval = _approval()
     approval["semantic_spec_sha256"] = "0" * 64
     try:
-        builder.build_zinc_v4_cache(root=default_zinc_v4_cache_root(), approval=approval, preflight_only=True)
+        builder.build_zinc_v4_cache(root=_tmp("wrong_semantic_sha") / "final", approval=approval, preflight_only=True)
     except PermissionError:
         return
     raise AssertionError("wrong semantic SHA passed")
