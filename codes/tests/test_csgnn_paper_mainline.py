@@ -262,6 +262,20 @@ def test_implementation_complete_remains_false():
     assert _gate()["implementation_complete"] is False
 
 
+def test_structural_compiler_v4_complete_is_recorded():
+    assert _gate()["structural_compiler_v4_complete"] is True
+
+
+def test_deterministic_experiments_complete_is_recorded():
+    assert _gate()["deterministic_experiments_complete"] is True
+
+
+def test_cycle_witness_status_records_d11c_result():
+    gate = _gate()
+    assert gate["cycle_witness_encoding_status"] == "adequate"
+    assert gate["strictness_claim_status"] == "verified_on_finite_benchmark_only"
+
+
 def test_neural_training_approved_remains_false():
     assert _gate()["neural_training_approved"] is False
 

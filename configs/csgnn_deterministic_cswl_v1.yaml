@@ -1,0 +1,96 @@
+experiment_schema:
+  name: csgnn_deterministic_cswl_v1
+  version: 1
+  stage: D.11C
+source_lineage:
+  expected_parent_commit: 0737479785476fff5e03413133565f6dfd4ed98b
+  mainline_config: configs/csgnn_paper_mainline_v1.yaml
+  structural_compiler_config: configs/csgnn_structural_compiler_v4.yaml
+color_refinement_contract:
+  exact_tuple_signatures: true
+  global_color_interning: true
+  jointly_refine_complete_collection: true
+  persistent_python_hash_allowed: false
+  floating_point_equality_allowed: false
+  initial_node_colors: uniform_unlabeled
+methods:
+  - one_wl
+  - historical_flat_cp_literal
+  - shortest_path_khop
+  - stratified_cp
+  - cc_length_static
+  - cc_witness_incidence
+  - full_stratified_cp_cc_witness
+  - cc_witness_ordered_diagnostic
+datasets:
+  graph8c:
+    dataset_id: Graph8c
+    source_path: codes/synthetic/data/SR25/graph8c.g6
+    pair_protocol: all_unordered_pairs
+  exp:
+    dataset_id: EXP
+    source_path: datasets/validated/EXP/GRAPHSAT.txt
+    pair_protocol: consecutive_designated_pairs
+  sr:
+    dataset_id: SR25
+    source_path: codes/synthetic/data/SR25/sr251256.g6
+    pair_protocol: all_unordered_pairs
+  named_fixtures:
+    internal: true
+radius_sweeps:
+  K: [2, 3, 4]
+  R: [3, 4, 5, 6, 8]
+stabilization_policy:
+  max_rounds: max_nodes_plus_2
+  fail_on_non_stabilization: true
+graph_signature_policy:
+  initial_node_colors: uniform_unlabeled
+  main_graph_signature: sorted_multiset_of_stabilized_node_colors
+  graph_labels_used: false
+refinement_checks:
+  stratified_equals_shortest_path: true
+  full_refines_shortest_path: true
+  cc_witness_vs_length_relation_measured: true
+strictness_policy:
+  require_known_nonisomorphic_pair: true
+  require_permutation_invariance: true
+  require_second_execution_reproduction: true
+runtime_policy:
+  workers_default: 1
+  gpu_allowed: false
+  neural_dependencies_allowed: false
+  compiler_budgets:
+    max_dfs_states: 20000000
+    max_cycles: 1000000
+    max_raw_cycle_node_incidences: 10000000
+    max_cycle_edge_occurrences: 10000000
+    max_compilation_seconds: null
+output_policy:
+  semantic_files:
+    - dataset_manifest.json
+    - method_configurations.csv
+    - method_summary.csv
+    - collision_groups.csv
+    - pair_results.csv
+    - round_partition_audit.json
+    - refinement_relation_audit.json
+    - strictness_witnesses.json
+    - shrikhande_rook_encoding_audit.json
+    - p4_star_counterexample.json
+    - small_graph_theory_check.json
+    - semantic_result_manifest.json
+    - deterministic_cswl_gate.json
+  telemetry_files:
+    - runtime_telemetry.csv
+    - compiler_budget_events.csv
+execution_approvals:
+  synthetic_cpu_execution: true
+  named_fixture_execution: true
+  graph8c_execution: true
+  exp_execution: true
+  sr_execution: true
+  real_dataset_execution: false
+  neural_model_execution: false
+  gpu_execution: false
+  training: false
+  neural_architecture_implementation: false

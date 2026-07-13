@@ -444,8 +444,11 @@ def validate_mainline_lock(lock: dict[str, Any]) -> dict[str, bool]:
         "path_contract_complete": True,
         "cycle_witness_contract_complete": True,
         "experiment_design_complete": True,
+        "structural_compiler_v4_complete": True,
+        "cycle_witness_encoding_status": "adequate",
+        "strictness_claim_status": "verified_on_finite_benchmark_only",
         "implementation_complete": False,
-        "deterministic_experiments_complete": False,
+        "deterministic_experiments_complete": True,
         "coverage_cost_complete": False,
         "neural_training_approved": False,
     }

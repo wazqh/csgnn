@@ -449,8 +449,11 @@ implementation_gates:
   path_contract_complete: true
   cycle_witness_contract_complete: true
   experiment_design_complete: true
+  structural_compiler_v4_complete: true
+  cycle_witness_encoding_status: adequate
+  strictness_claim_status: verified_on_finite_benchmark_only
   implementation_complete: false
-  deterministic_experiments_complete: false
+  deterministic_experiments_complete: true
   coverage_cost_complete: false
   neural_training_approved: false
 
