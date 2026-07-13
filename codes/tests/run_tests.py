@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 REQUIRED_TEST_FILES = {
+    "test_csgnn_zinc_adapter_cache_v2.py",
     "test_csgnn_zinc_coverage_cost_v1.py",
     "test_csgnn_neural_architecture_v1.py",
     "test_csgnn_deterministic_cswl.py",
