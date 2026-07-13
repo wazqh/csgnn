@@ -1,0 +1,226 @@
+architecture_schema:
+  name: csgnn_neural_architecture_v1
+  version: 1
+  phase: D.11D
+  purpose: reusable pre-encoded CSGNN witness-incidence neural architecture core
+
+source_lineage:
+  branch: paper-mainline/neural-architecture-v1
+  parent_commit: 8f3fd18f3bd36fa5438d6c63fc0839189682c55a
+  parent_tree: ac1a6896fe3d968002fd18a578499958e4983881
+  mainline_lock: configs/csgnn_paper_mainline_v1.yaml
+  structural_compiler_lock: configs/csgnn_structural_compiler_v4.yaml
+  deterministic_cswl_lock: configs/csgnn_deterministic_cswl_v1.yaml
+  deterministic_results: results/csgnn/deterministic_cswl_v1/accepted
+
+input_contract:
+  preencoded_node_input: true
+  preencoded_edge_input: true
+  node_hidden:
+    shape: [N, H]
+    dtype: floating
+  original_edge_index:
+    shape: [2, E]
+    dtype: int64
+  original_edge_hidden:
+    shape: [E, H]
+    dtype: floating
+  graph_batch:
+    shape: [N]
+    dtype: int64
+  structural_v4_payload:
+    required_for_variants:
+      - hop_gine_geodesic
+      - cc_witness_gine
+      - full_csgnn_geodesic_cc
+    exact_hop_strata: true
+    cycle_witness_incidence: true
+    cycle_edge_references: true
+    original_directed_edge_mappings: true
+  not_implemented:
+    - AtomEncoder
+    - BondEncoder
+    - ZINC categorical encoders
+    - dataset-specific feature parsing
+    - task prediction heads
+    - loss functions
+  fail_closed_on:
+    - wrong feature dimension
+    - missing original edge features
+    - wrong V4 schema
+    - structural spec mismatch
+    - edge digest mismatch
+    - node count mismatch
+    - cross-graph structural references
+
+base_gine_contract:
+  original_directed_edges_consumed: all
+  structural_artifact_replaces_original_edges: false
+  per_layer_equation: base_next = BaseResidualBlock_t(h_t, GINEConv_t(h_t, original_edge_index, original_edge_hidden))
+  mlp_shape: [H, 2H, H]
+  activation: GELU
+  normalization: LayerNorm
+  residual: true
+  dropout_parameterized: true
+  lstm_allowed: false
+
+hop_branch_contract:
+  enabled_hops: "j=2..K"
+  aggregation: exact_sum
+  projection: hop_specific_mlp
+  hop_identity_retained: true
+  hop_1_branch: false
+  gate_type: direct_learnable_scalar
+  gate_can_equal_zero: true
+  default_gate_init: 0.1
+  support_mask_position: after_projection_bias_norm_and_gate
+  unsupported_delta: bitwise_exact_zero
+  edge_features_used: false
+  induced_path_enumeration: false
+
+cycle_witness_branch_contract:
+  edge_feature_aggregation: mean_all_mapped_original_directed_edge_hidden
+  token_equation: cycle_token_C = MLP(CONCAT(SUM NodeProjection(h_t(u)), SUM EdgeProjection(edge_hidden(q)), LengthEmbedding(|C|)))
+  token_mlp_shape: [3H, 2H, H]
+  activation: GELU
+  cycle_identity_retained_until_incidence: true
+  one_token_per_canonical_v4_cycle: true
+  rotation_reversal_invariant: true
+  persistent_recurrent_cycle_state: false
+  lstm_allowed: false
+  clique_edges_created: false
+  length_only_replacement: false
+  incidence_aggregation: exact_sum
+  incidence_mlp_shape: [H, 2H, H]
+  gate_type: direct_learnable_scalar
+  gate_can_equal_zero: true
+  default_gate_init: 0.1
+  support_mask_position: after_projection_bias_norm_and_gate
+  zero_incident_cycle_delta: bitwise_exact_zero
+
+fusion_contract:
+  base_channel_always_active: true
+  structural_channels: additive
+  path_and_cycle_independently_disableable: true
+  injection: per_layer
+  structural_messages_synchronous_from_h_t: true
+  no_in_place_layer_update: true
+  structural_channel_alters_original_edge_index: false
+  zero_structural_delta_reproduces_base: bitwise_exact
+  final_layernorm_after_structural_add: false
+
+variant_contracts:
+  base_gine:
+    path_branch: absent
+    cycle_branch: absent
+    v4_artifact_required: false
+  hop_gine_geodesic:
+    path_branch: enabled
+    cycle_branch: absent
+    v4_artifact_required: true
+  cc_witness_gine:
+    path_branch: absent
+    cycle_branch: enabled
+    v4_artifact_required: true
+  full_csgnn_geodesic_cc:
+    path_branch: enabled
+    cycle_branch: enabled
+    v4_artifact_required: true
+  parameter_matched_base_gine:
+    scientific_role: active local-capacity control
+    path_cycle_structural_information: forbidden
+    parameter_count_target: exact_equal_to_full_same_H_L_K_R
+    v4_artifact_required: false
+
+parameter_matching_contract:
+  exact_total_parameter_equality_with_full: true
+  same_structural_parameter_tensor_shapes_as_full: true
+  unused_dummy_parameters: false
+  detached_parameter_bank: false
+  structural_payload_access: false
+  permutation_equivariant: true
+  capacity_control_not_structural_baseline: true
+
+identity_contract:
+  includes:
+    - neural_schema_version
+    - core_implementation_id
+    - core_implementation_version
+    - variant
+    - hidden_dim
+    - num_layers
+    - K
+    - R
+    - dropout
+    - branch semantics
+    - fusion_rule
+    - readout
+  excludes:
+    - optimizer
+    - learning_rate
+    - batch_size
+    - dataset_name
+    - filesystem_path
+    - timestamp
+    - hostname
+    - runtime_telemetry
+  K_R_changes_alter_model_identity: true
+  variant_changes_alter_model_identity: true
+  dataset_path_changes_do_not_alter_model_identity: true
+  alias_changes_do_not_alter_model_identity: true
+
+diagnostic_contract:
+  reportable:
+    - path_delta
+    - cycle_delta
+    - path_support_mask_by_level
+    - cycle_support_mask
+    - path_delta_norm_by_level
+    - cycle_delta_norm
+    - num_cycle_tokens
+    - num_cycle_incidences
+    - undirected_edge_mapping_multiplicity
+    - original_directed_edge_count
+    - original_edges_consumed_count
+    - variant
+    - architecture_identity_hash
+    - structural_semantic_spec_sha256
+  diagnostics_affect_forward_values: false
+  serialize_full_hidden_tensors_by_default: false
+
+fixture_validation:
+  hidden_dim: 16
+  num_layers: 2
+  K: 3
+  R: 6
+  dropout: 0.0
+  path_gate_init: 0.1
+  cycle_gate_init: 0.1
+  readout: sum
+  profile_role: deterministic_cpu_architecture_validation_only
+  not_zinc_training_profile: true
+  not_selected_hyperparameter_setting: true
+  not_approved_neural_experiment: true
+
+claim_boundaries:
+  path_branch_is_neural_shortest_path_k_hop_baseline: true
+  path_branch_support_wise_stronger_than_kpgnn_claim_allowed: false
+  cc_witness_richer_than_static_length_bin_by_construction: true
+  d11c_universal_graph_level_superiority_of_witness_over_length_bin: false
+  strictness_verified_only_on_locked_finite_benchmarks: true
+  neural_performance_tested: false
+  sota_or_predictive_improvement_claim_allowed: false
+  exact_paper_reproduction_claim_allowed: false
+
+execution_approvals:
+  tiny_cpu_fixture_forward: true
+  tiny_cpu_fixture_backward: true
+  temporary_in_memory_v4_compilation: true
+  real_dataset_adapter: false
+  real_dataset_cache_load: false
+  real_dataset_cache_build: false
+  prediction_head: false
+  optimizer_execution: false
+  training_loop: false
+  gpu_execution: false
+  neural_training: false

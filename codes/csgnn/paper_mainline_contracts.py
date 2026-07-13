@@ -447,9 +447,12 @@ def validate_mainline_lock(lock: dict[str, Any]) -> dict[str, bool]:
         "structural_compiler_v4_complete": True,
         "cycle_witness_encoding_status": "adequate",
         "strictness_claim_status": "verified_on_finite_benchmark_only",
+        "neural_model_implemented": True,
         "implementation_complete": False,
         "deterministic_experiments_complete": True,
         "coverage_cost_complete": False,
+        "real_dataset_adapter_implemented": False,
+        "real_dataset_cache_build_approved": False,
         "neural_training_approved": False,
     }
     _require(errors, gates == expected_gates, "implementation gates mismatch")

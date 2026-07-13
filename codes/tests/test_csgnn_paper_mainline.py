@@ -262,6 +262,13 @@ def test_implementation_complete_remains_false():
     assert _gate()["implementation_complete"] is False
 
 
+def test_neural_model_implemented_is_recorded():
+    gate = _gate()
+    assert gate["neural_model_implemented"] is True
+    assert gate["real_dataset_adapter_implemented"] is False
+    assert gate["real_dataset_cache_build_approved"] is False
+
+
 def test_structural_compiler_v4_complete_is_recorded():
     assert _gate()["structural_compiler_v4_complete"] is True
 

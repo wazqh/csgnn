@@ -452,9 +452,12 @@ implementation_gates:
   structural_compiler_v4_complete: true
   cycle_witness_encoding_status: adequate
   strictness_claim_status: verified_on_finite_benchmark_only
+  neural_model_implemented: true
   implementation_complete: false
   deterministic_experiments_complete: true
   coverage_cost_complete: false
+  real_dataset_adapter_implemented: false
+  real_dataset_cache_build_approved: false
   neural_training_approved: false
 
 execution_approvals:
