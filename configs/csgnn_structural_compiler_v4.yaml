@@ -1,0 +1,113 @@
+compiler_schema_version: 1
+artifact_schema_version: 4
+compiler_id: csgnn_structural_compiler_v4
+compiler_version: csgnn_structural_compiler_v4_1
+
+topology_projection:
+  input_edge_representation: directed_or_bidirectional_edge_index
+  structural_topology: simple_undirected
+  original_edge_channel_retained: true
+  original_edges_modified: false
+  self_loop_policy: excluded_from_structural_witness_extraction_but_preserved_in_original_graph
+  parallel_edge_policy: coalesced_to_one_undirected_structural_pair_with_full_original_index_mapping
+  directed_edge_mapping_retained: true
+  node_feature_used_for_extraction: false
+  edge_feature_used_for_extraction: false
+  labels_used: false
+  prohibited_artifact_keys:
+    - pruned_edge_index
+    - reduced_original_edge_index
+    - removed_chord_edges
+    - deleted_bond_indices
+
+path_spec:
+  path_representation: exact_hop_geodesic_strata
+  path_semantics: bfs_shortest_distance_equal_to_chordless_geodesic_distance
+  implementation: deterministic_truncated_bfs
+  hop_start: 2
+  hop_end_source: explicit_K
+  pair_direction: source_to_destination
+  ordering: sorted_by_destination_then_source
+  flattening_allowed: false
+  induced_path_enumeration_allowed: false
+  labels_used: false
+  node_features_used: false
+
+cycle_spec:
+  cycle_representation: chordless_cycle_witness_incidence
+  cycle_length_min: 3
+  cycle_length_max_source: explicit_R
+  canonicalization: lexicographically_minimum_rotation_over_both_orientations
+  duplicate_witnesses: forbidden
+  ordering: sorted_by_cycle_length_then_canonical_tuple
+  incidence_convention: row0_node_id_row1_local_cycle_id
+  edge_reference_policy: canonical_order_undirected_structural_edge_ids
+  serialized_clique_edges_allowed: false
+  prohibited_payload_keys:
+    - cc_edge_index
+    - cycle_clique_edge_index
+    - all_pairs_within_cycle
+    - directed_cycle_comembership_edges
+
+ordering_spec:
+  undirected_edges: lexicographic_pair_order
+  hop_support: destination_then_source
+  cycles: length_then_canonical_tuple
+  incidence: cycle_id_then_canonical_node_order
+
+serialization_spec:
+  artifact_format: json_with_canonical_array_payloads
+  atomic_write: same_filesystem_temp_fsync_replace
+  manifest_written_last: true
+  pickle_ordering_used_for_semantic_integrity: false
+
+identity_spec:
+  semantic_hash_excludes:
+    - variant aliases
+    - model hidden dimension
+    - dropout
+    - optimizer
+    - dataset labels
+    - timestamps
+    - hostnames
+    - filesystem paths
+    - telemetry
+  preprocessing_id_pattern: exact_hops_2_<K>__cc_witness_len3_<R>__incidence_edges_v4
+
+validation_spec:
+  independent_reference_required: true
+  schema_v3_rejected_for_v4: true
+  load_never_builds: true
+  validate_never_builds: true
+  validate_never_repairs: true
+  incomplete_root_rejected: true
+  mismatched_semantic_spec_rejected: true
+
+budget_policy:
+  max_dfs_states: 100000
+  max_cycles: 10000
+  max_raw_cycle_node_incidences: 100000
+  max_cycle_edge_occurrences: 100000
+  max_compilation_seconds: null
+  no_silent_truncation: true
+  no_partial_success: true
+  no_fallback_representation: true
+
+fixture_policy:
+  allowed_cache_scopes:
+    - synthetic_fixture
+    - bounded_unit_fixture
+  disallowed_cache_scopes:
+    - full_dataset
+    - training_dataset
+    - production
+  write_runtime_audits_under_results: true
+
+execution_approvals:
+  synthetic_fixture_compilation: true
+  temporary_cache_fixture_build: true
+  deterministic_experiment_execution: false
+  real_dataset_cache_build: false
+  neural_model_execution: false
+  gpu_execution: false
+  training: false
