@@ -8,11 +8,11 @@
 
 `cross_split_structure_report.json` records frozen selected K/R, validation/test structural summaries, compiler failure counts, estimated payload distributions, and `cross_split_structural_shift`.
 
-`serialization_sample_report.json` records audit-only scope, sample graph indices, sample payload bytes, serialized bytes, overhead ratio, timing, inventory, and temporary-directory removal.
+`serialization_sample_report.json` records audit-only scope, sample graph indices, sample payload bytes, serialized bytes, serialized-to-estimated payload ratio, inventory, and temporary-directory removal. Timing is telemetry and is excluded from semantic provenance.
 
 `future_cache_size_estimate.json` records sample payload and serialized bytes, overhead ratios, estimated full payload bytes, estimated serialized range, method, sample count, and selected K/R.
 
-`coverage_cost_semantic_manifest.json` records semantic output file sizes and SHA-256 hashes. It excludes telemetry outputs and excludes itself from its file list.
+`coverage_cost_semantic_manifest.json` schema version 2 records each semantic output as `relative_path`, `size_bytes`, `raw_sha256`, `canonical_semantic_sha256`, and `semantic_role`. `raw_sha256` is the SHA-256 of exact file bytes. `canonical_semantic_sha256` is the SHA-256 of schema-canonicalized content. The manifest excludes telemetry outputs and excludes itself from its file list.
 
 `coverage_cost_gate.json` records validator gate booleans and side-effect booleans.
 

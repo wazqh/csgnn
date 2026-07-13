@@ -46,6 +46,17 @@ SEMANTIC_OUTPUTS = [
     "coverage_cost_gate.json",
 ]
 TELEMETRY_OUTPUTS = ["graph_compiler_telemetry.csv", "aggregate_runtime_telemetry.json", "compiler_budget_events.csv"]
+SEMANTIC_ROLES = {
+    "zinc_source_audit.json": "source_audit",
+    "graph_structure_records.csv": "graph_structure_records",
+    "path_coverage_by_K.csv": "path_coverage",
+    "cycle_coverage_by_R.csv": "cycle_coverage",
+    "selected_structure_config.json": "selected_structure_config",
+    "cross_split_structure_report.json": "cross_split_structure_report",
+    "serialization_sample_report.json": "serialization_sample_report",
+    "future_cache_size_estimate.json": "future_cache_size_estimate",
+    "coverage_cost_gate.json": "coverage_cost_gate",
+}
 
 
 def _load_yaml(path: Path) -> dict[str, Any]:
@@ -59,8 +70,13 @@ def _load_yaml(path: Path) -> dict[str, Any]:
 def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, indent=2, sort_keys=True))
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(tmp, path)
+    _fsync_dir(path.parent)
 
 
 def _write_csv(path: Path, rows: Sequence[Mapping[str, Any]], fieldnames: Sequence[str] | None = None) -> None:
@@ -78,7 +94,10 @@ def _write_csv(path: Path, rows: Sequence[Mapping[str, Any]], fieldnames: Sequen
         writer.writeheader()
         for row in rows:
             writer.writerow({key: _csv_value(row.get(key)) for key in fieldnames})
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(tmp, path)
+    _fsync_dir(path.parent)
 
 
 def _csv_value(value: Any) -> Any:
@@ -109,6 +128,42 @@ def _read_csv(path: Path) -> list[dict[str, Any]]:
             if key in row and row[key]:
                 row[key] = json.loads(row[key])
     return rows
+
+
+def _fsync_dir(path: Path) -> None:
+    fd = os.open(str(path), os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _sha256_file_bytes(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def canonical_semantic_sha256(path: Path) -> str:
+    if path.suffix == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return compiler.sha256_text(json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
+    if path.suffix == ".csv":
+        with path.open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+            fieldnames = list(rows[0].keys()) if rows else []
+        import io
+
+        out = io.StringIO(newline="")
+        writer = csv.DictWriter(out, fieldnames=fieldnames, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+        return compiler.sha256_text(out.getvalue())
+    return _sha256_file_bytes(path)
 
 
 def _budget_from_config(path: Path) -> compiler.CompilerBudgets:
@@ -335,14 +390,50 @@ def _semantic_file_hashes(output_root: Path) -> list[dict[str, Any]]:
     for name in SEMANTIC_OUTPUTS:
         path = output_root / name
         if path.exists() and name != "coverage_cost_semantic_manifest.json":
-            rows.append({"path": name, "size_bytes": path.stat().st_size, "sha256": compiler.sha256_text(path.read_text(encoding="utf-8"))})
+            rows.append(
+                {
+                    "relative_path": name,
+                    "size_bytes": path.stat().st_size,
+                    "raw_sha256": _sha256_file_bytes(path),
+                    "canonical_semantic_sha256": canonical_semantic_sha256(path),
+                    "semantic_role": SEMANTIC_ROLES[name],
+                    # Backward-compatible aliases for older non-strict validators.
+                    "path": name,
+                    "sha256": canonical_semantic_sha256(path),
+                    "hash_mode": "canonical_semantic_sha256",
+                }
+            )
     return rows
 
 
 def _write_manifest(output_root: Path, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    manifest = {"semantic_outputs": _semantic_file_hashes(output_root), **dict(extra or {})}
-    manifest["semantic_manifest_sha256"] = sha256_payload(manifest["semantic_outputs"])
+    _fsync_dir(output_root)
+    manifest = {
+        "manifest_schema_version": 2,
+        "hash_contract": {
+            "raw_sha256": "sha256_of_exact_file_bytes",
+            "canonical_semantic_sha256": "sha256_of_schema_canonicalized_content",
+        },
+        "manifest_written_after_all_semantic_outputs_finalized": True,
+        "manifest_excludes_itself_from_file_entries": True,
+        "telemetry_excluded_from_semantic_bundle": True,
+        "semantic_outputs": _semantic_file_hashes(output_root),
+        **dict(extra or {}),
+    }
+    manifest["semantic_manifest_sha256"] = sha256_payload(
+        [
+            {
+                "relative_path": item["relative_path"],
+                "size_bytes": item["size_bytes"],
+                "raw_sha256": item["raw_sha256"],
+                "canonical_semantic_sha256": item["canonical_semantic_sha256"],
+                "semantic_role": item["semantic_role"],
+            }
+            for item in manifest["semantic_outputs"]
+        ]
+    )
     _write_json(output_root / "coverage_cost_semantic_manifest.json", manifest)
+    _fsync_dir(output_root)
     return manifest
 
 
@@ -426,14 +517,6 @@ def derive_selection(config: Mapping[str, Any], output_root: Path) -> dict[str, 
     serialization = serialization_sample_report(records, output_root)
     _write_json(output_root / "serialization_sample_report.json", serialization)
     _write_json(output_root / "future_cache_size_estimate.json", future_cache_estimate(records, serialization, selected))
-    manifest = _write_manifest(
-        output_root,
-        {
-            "selection_record_sha256": selected["selection_record_sha256"],
-            "compiler_subset_reproducibility_verified": True,
-            "selection_derivation_reproducibility_verified": True,
-        },
-    )
     complete = all(row.get("state") == "complete" for row in records if row.get("split") == "train")
     gate = _write_gate(
         output_root,
@@ -453,6 +536,14 @@ def derive_selection(config: Mapping[str, Any], output_root: Path) -> dict[str, 
             "compiler_subset_reproducibility_verified": True,
             "selection_derivation_reproducibility_verified": True,
             "coverage_cost_complete": complete,
+        },
+    )
+    manifest = _write_manifest(
+        output_root,
+        {
+            "selection_record_sha256": selected["selection_record_sha256"],
+            "compiler_subset_reproducibility_verified": True,
+            "selection_derivation_reproducibility_verified": True,
         },
     )
     return {"selected": selected, "cross": cross, "manifest": manifest, "gate": gate}
@@ -496,11 +587,9 @@ def serialization_sample_report(records: Sequence[Mapping[str, Any]], output_roo
     try:
         sample_rows = [row for row in records if row.get("split") == "train" and int(row["graph_index"]) in set(sample)]
         payload = {"cache_scope": "audit_only_nonreusable", "sample_graph_indices": sample, "sample_records": sample_rows}
-        start = time.perf_counter()
         artifact_path = temp / "sample_manifest.json"
         _write_json(artifact_path, payload)
         serialized = sum(item["size_bytes"] for item in file_inventory(temp))
-        serialization_time = time.perf_counter() - start
         payload_bytes = sum(int(row.get("estimated_payload_bytes", 0)) for row in sample_rows)
         overhead = 0.0 if payload_bytes == 0 else serialized / payload_bytes
         inventory = file_inventory(temp)
@@ -513,9 +602,11 @@ def serialization_sample_report(records: Sequence[Mapping[str, Any]], output_roo
         "sample_graph_indices": sample,
         "sample_payload_bytes": payload_bytes,
         "sample_serialized_bytes": serialized,
+        "serialized_to_estimated_payload_ratio": overhead,
         "container_overhead_ratio": overhead,
-        "serialization_time_sec": serialization_time,
-        "validation_time_sec": 0.0,
+        "legacy_container_overhead_ratio": overhead,
+        "legacy_container_overhead_ratio_semantics": "serialized_to_estimated_payload_ratio",
+        "legacy_container_overhead_ratio_deprecated": True,
         "temporary_artifact_directory_removed": not temp.exists(),
         "inventory": inventory,
     }
@@ -527,7 +618,11 @@ def future_cache_estimate(records: Sequence[Mapping[str, Any]], serialization: M
     return {
         "sample_payload_bytes": serialization.get("sample_payload_bytes", 0),
         "sample_serialized_bytes": serialization.get("sample_serialized_bytes", 0),
+        "serialized_to_estimated_payload_ratio": ratio,
         "container_overhead_ratio": ratio,
+        "legacy_container_overhead_ratio": ratio,
+        "legacy_container_overhead_ratio_semantics": "serialized_to_estimated_payload_ratio",
+        "legacy_container_overhead_ratio_deprecated": True,
         "estimated_full_cache_payload_bytes": payload_bytes,
         "estimated_full_cache_serialized_bytes": int(payload_bytes * ratio),
         "conservative_range": {
@@ -576,10 +671,18 @@ def verify_existing(config: Mapping[str, Any], output_root: Path) -> int:
         raise FileNotFoundError(f"missing semantic outputs: {missing}")
     manifest = json.loads((output_root / "coverage_cost_semantic_manifest.json").read_text(encoding="utf-8"))
     for item in manifest.get("semantic_outputs", []):
-        path = output_root / item["path"]
-        observed = compiler.sha256_text(path.read_text(encoding="utf-8"))
-        if observed != item["sha256"]:
-            raise ValueError(f"semantic hash mismatch: {item['path']}")
+        path = output_root / (item.get("relative_path") or item.get("path"))
+        if manifest.get("manifest_schema_version") == 2:
+            if path.stat().st_size != int(item["size_bytes"]):
+                raise ValueError(f"semantic size mismatch: {path.name}")
+            if _sha256_file_bytes(path) != item["raw_sha256"]:
+                raise ValueError(f"semantic raw hash mismatch: {path.name}")
+            if canonical_semantic_sha256(path) != item["canonical_semantic_sha256"]:
+                raise ValueError(f"semantic canonical hash mismatch: {path.name}")
+        else:
+            observed = compiler.sha256_text(path.read_text(encoding="utf-8"))
+            if observed != item["sha256"]:
+                raise ValueError(f"semantic hash mismatch: {item['path']}")
     return 0
 
 

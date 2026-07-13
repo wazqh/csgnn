@@ -46,11 +46,11 @@ Telemetry records topology projection, path compilation, cycle compilation, vali
 
 ## 12. Serialization Sample
 
-The audit serializes a deterministic, nonreusable sample under `results/csgnn/zinc_coverage_cost_v1/.../temporary_serialization_sample/`, measures overhead, validates inventory, and removes the temporary artifact directory.
+The audit serializes a deterministic, nonreusable sample under `results/csgnn/zinc_coverage_cost_v1/.../temporary_serialization_sample/`, measures the serialized-to-estimated payload ratio, validates inventory, and removes the temporary artifact directory. Timing is telemetry and is not part of the semantic report.
 
 ## 13. Future Cache Estimate
 
-The future V4 cache size estimate is the selected semantic payload sum multiplied by the audit-only container overhead ratio. It is a range estimate, not an exact cache-size claim.
+The future V4 cache size estimate is the selected semantic payload sum multiplied by the audit-only serialized-to-estimated payload ratio. It is a range estimate, not an exact cache-size claim.
 
 ## 14. Cross-Split Structural Shift
 

@@ -492,3 +492,252 @@ def test_quantile_summary_p99():
 def test_validate_structure_record_accepts_digest():
     digest = make_source_graph_digest("fixture", "train", 0, 2, [(0, 1)])
     assert validate_structure_record(GraphStructureRecordV1("fixture", "train", 0, 2, ((0, 1),), None, digest)) is True
+
+
+def _strict_root(name: str) -> Path:
+    root = _tmp(f"strict_{name}")
+    runner._write_json(
+        root / "zinc_source_audit.json",
+        {
+            "dataset_id": "fixture",
+            "dataset_source_digest": "digest",
+            "source_missing": False,
+            "labels_accessed": False,
+            "metrics_accessed": False,
+        },
+    )
+    records = [
+        _record("train", 0, hops={2: 2, 3: 1, 4: 1}, cycles={3: 1}, payload=50),
+        _record("validation", 0, hops={2: 1, 3: 0, 4: 0}, cycles={}, payload=10),
+        _record("test", 0, hops={2: 1, 3: 0, 4: 0}, cycles={}, payload=10),
+    ]
+    runner._write_csv(root / "graph_structure_records.csv", records)
+    runner.derive_selection(_config(), root)
+    validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    return root
+
+
+def _manifest(root: Path) -> dict:
+    return json.loads((root / "coverage_cost_semantic_manifest.json").read_text(encoding="utf-8"))
+
+
+def _write_manifest_payload(root: Path, payload: dict) -> None:
+    (root / "coverage_cost_semantic_manifest.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _entry(manifest: dict, name: str) -> dict:
+    return next(item for item in manifest["semantic_outputs"] if item["relative_path"] == name)
+
+
+def test_manifest_generated_after_semantic_outputs():
+    root = _strict_root("manifest_order")
+    manifest_mtime = (root / "coverage_cost_semantic_manifest.json").stat().st_mtime_ns
+    for item in _manifest(root)["semantic_outputs"]:
+        assert (root / item["relative_path"]).stat().st_mtime_ns <= manifest_mtime
+
+
+def test_raw_byte_sha_mismatch_rejected():
+    root = _strict_root("raw_mismatch")
+    with (root / "path_coverage_by_K.csv").open("ab") as handle:
+        handle.write(b"\n")
+    try:
+        validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    except ValueError as exc:
+        assert "raw hash mismatch" in str(exc) or "size mismatch" in str(exc)
+        return
+    raise AssertionError("stale raw hash accepted")
+
+
+def test_canonical_semantic_mismatch_rejected():
+    root = _strict_root("canonical_mismatch")
+    path = root / "selected_structure_config.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["selected_K"] = 3
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    manifest = _manifest(root)
+    item = _entry(manifest, "selected_structure_config.json")
+    item["size_bytes"] = path.stat().st_size
+    item["raw_sha256"] = runner._sha256_file_bytes(path)
+    _write_manifest_payload(root, manifest)
+    try:
+        validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    except ValueError as exc:
+        assert "canonical hash mismatch" in str(exc)
+        return
+    raise AssertionError("canonical mismatch accepted")
+
+
+def test_size_mismatch_rejected():
+    root = _strict_root("size_mismatch")
+    manifest = _manifest(root)
+    _entry(manifest, "path_coverage_by_K.csv")["size_bytes"] += 1
+    _write_manifest_payload(root, manifest)
+    try:
+        validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    except ValueError as exc:
+        assert "size mismatch" in str(exc)
+        return
+    raise AssertionError("size mismatch accepted")
+
+
+def test_missing_referenced_file_rejected():
+    root = _strict_root("missing_file")
+    (root / "path_coverage_by_K.csv").unlink()
+    try:
+        validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    except FileNotFoundError:
+        return
+    raise AssertionError("missing manifest file accepted")
+
+
+def test_extra_unmanifested_semantic_file_rejected():
+    root = _strict_root("extra_file")
+    (root / "unexpected_semantic.json").write_text("{}\n", encoding="utf-8")
+    try:
+        validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    except ValueError as exc:
+        assert "extra unmanifested" in str(exc)
+        return
+    raise AssertionError("extra semantic file accepted")
+
+
+def test_duplicate_manifest_path_rejected():
+    root = _strict_root("duplicate_path")
+    manifest = _manifest(root)
+    manifest["semantic_outputs"].append(copy.deepcopy(manifest["semantic_outputs"][0]))
+    _write_manifest_payload(root, manifest)
+    try:
+        validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    except ValueError as exc:
+        assert "duplicate" in str(exc)
+        return
+    raise AssertionError("duplicate manifest path accepted")
+
+
+def test_manifest_self_reference_rejected():
+    root = _strict_root("self_reference")
+    manifest = _manifest(root)
+    item = copy.deepcopy(manifest["semantic_outputs"][0])
+    item["relative_path"] = "coverage_cost_semantic_manifest.json"
+    manifest["semantic_outputs"] = [item]
+    _write_manifest_payload(root, manifest)
+    try:
+        validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    except ValueError as exc:
+        assert "self-reference" in str(exc)
+        return
+    raise AssertionError("manifest self-reference accepted")
+
+
+def test_telemetry_excluded_from_manifest():
+    root = _strict_root("telemetry")
+    telemetry = root / "graph_compiler_telemetry.csv"
+    telemetry.write_text("a\n1\n", encoding="utf-8")
+    manifest = _manifest(root)
+    item = copy.deepcopy(manifest["semantic_outputs"][0])
+    item.update(
+        {
+            "relative_path": telemetry.name,
+            "size_bytes": telemetry.stat().st_size,
+            "raw_sha256": runner._sha256_file_bytes(telemetry),
+            "canonical_semantic_sha256": runner.canonical_semantic_sha256(telemetry),
+            "semantic_role": "telemetry",
+        }
+    )
+    manifest["semantic_outputs"].append(item)
+    _write_manifest_payload(root, manifest)
+    try:
+        validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    except ValueError as exc:
+        assert "telemetry" in str(exc)
+        return
+    raise AssertionError("telemetry manifest entry accepted")
+
+
+def test_derive_preserves_valid_manifest_on_second_invocation():
+    root = _strict_root("derive_twice")
+    runner.derive_selection(_config(), root)
+    validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    runner.derive_selection(_config(), root)
+    validator._validate_manifest_entries(root, strict_byte_provenance=True)
+
+
+def test_csv_newline_change_raw_digest_changes_and_strict_rejects():
+    root = _strict_root("newline")
+    path = root / "path_coverage_by_K.csv"
+    before_raw = runner._sha256_file_bytes(path)
+    before_canonical = runner.canonical_semantic_sha256(path)
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+    assert runner._sha256_file_bytes(path) != before_raw
+    assert runner.canonical_semantic_sha256(path) == before_canonical
+    try:
+        validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    except ValueError:
+        return
+    raise AssertionError("newline-only raw mismatch accepted")
+
+
+def test_row_order_change_changes_declared_csv_semantics():
+    root = _strict_root("row_order")
+    path = root / "path_coverage_by_K.csv"
+    before = runner.canonical_semantic_sha256(path)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join([lines[0], lines[2], lines[1], *lines[3:]]) + "\n", encoding="utf-8")
+    assert runner.canonical_semantic_sha256(path) != before
+
+
+def test_numeric_value_change_changes_raw_and_canonical_digests():
+    root = _strict_root("numeric")
+    path = root / "selected_structure_config.json"
+    before_raw = runner._sha256_file_bytes(path)
+    before_canonical = runner.canonical_semantic_sha256(path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["coverage_at_selected_K"] = 0.5
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    assert runner._sha256_file_bytes(path) != before_raw
+    assert runner.canonical_semantic_sha256(path) != before_canonical
+
+
+def test_validator_is_write_free_for_strict_manifest():
+    root = _strict_root("write_free")
+    before = validator._root_inventory(root)
+    validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    assert validator._root_inventory(root) == before
+
+
+def test_old_invalid_root_not_accepted_under_strict_provenance():
+    root = ROOT / "results/csgnn/zinc_coverage_cost_v1/accepted_after_provision"
+    try:
+        validator._validate_manifest_entries(root, strict_byte_provenance=True)
+    except ValueError:
+        return
+    raise AssertionError("old invalid root accepted under strict provenance")
+
+
+def test_strict_fixture_accepted_v2_style_manifest_passes():
+    validator._validate_manifest_entries(_strict_root("accepted_v2_style"), strict_byte_provenance=True)
+
+
+def test_selected_KR_are_data_derived_in_strict_fixture():
+    root = _strict_root("data_derived")
+    selected = json.loads((root / "selected_structure_config.json").read_text(encoding="utf-8"))
+    records = runner._read_csv(root / "graph_structure_records.csv")
+    assert select_K(compute_path_coverage(records, [2, 3, 4], 4))["selected_K"] == selected["selected_K"]
+    assert select_R(compute_cycle_coverage(records, [4, 5, 6, 8, 10], 10), records)["selected_R"] == selected["selected_R"]
+
+
+def test_strict_provenance_no_labels_or_metrics_accessed():
+    root = _strict_root("label_firewall")
+    selected = json.loads((root / "selected_structure_config.json").read_text(encoding="utf-8"))
+    source = json.loads((root / "zinc_source_audit.json").read_text(encoding="utf-8"))
+    assert source["labels_accessed"] is False
+    assert selected["metrics_accessed"] is False
+
+
+def test_strict_provenance_no_cuda_model_training_or_cache_build():
+    root = _strict_root("no_cuda_model_training")
+    gate = json.loads((root / "coverage_cost_gate.json").read_text(encoding="utf-8"))
+    assert gate["cuda_invoked"] is False
+    assert gate["model_constructed"] is False
+    assert gate["training_or_evaluation_executed"] is False
+    assert gate["reusable_v4_cache_built"] is False

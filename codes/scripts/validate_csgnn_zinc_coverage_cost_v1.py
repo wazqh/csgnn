@@ -15,7 +15,14 @@ if str(REPO_ROOT / "codes") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "codes"))
 
 from csgnn.coverage_cost_selection_v1 import compute_cycle_coverage, compute_path_coverage, select_K, select_R
-from scripts.run_csgnn_zinc_coverage_cost_v1 import _budget_values, _read_csv
+from scripts.run_csgnn_zinc_coverage_cost_v1 import (
+    SEMANTIC_OUTPUTS,
+    TELEMETRY_OUTPUTS,
+    _budget_values,
+    _read_csv,
+    _sha256_file_bytes,
+    canonical_semantic_sha256,
+)
 
 
 def _load_yaml(path: Path) -> dict[str, Any]:
@@ -82,10 +89,90 @@ def validate_config(config: Mapping[str, Any]) -> None:
         raise ValueError("config contains prohibited metric/label reference")
 
 
-def build_report(config_path: Path, output_root: Path, verify_results: bool) -> dict[str, Any]:
+def _root_inventory(output_root: Path) -> list[dict[str, Any]]:
+    if not output_root.exists():
+        return []
+    return [
+        {
+            "relative_path": str(path.relative_to(output_root)),
+            "size_bytes": path.stat().st_size,
+            "raw_sha256": _sha256_file_bytes(path),
+        }
+        for path in sorted(p for p in output_root.rglob("*") if p.is_file())
+    ]
+
+
+def _validate_manifest_entries(output_root: Path, *, strict_byte_provenance: bool) -> dict[str, Any]:
+    manifest_path = output_root / "coverage_cost_semantic_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entries = manifest.get("semantic_outputs", [])
+    seen: set[str] = set()
+    for item in entries:
+        rel = item.get("relative_path") or item.get("path")
+        if not rel:
+            raise ValueError("manifest entry missing relative path")
+        if rel in seen:
+            raise ValueError(f"duplicate manifest path: {rel}")
+        seen.add(rel)
+        if rel == "coverage_cost_semantic_manifest.json":
+            raise ValueError("manifest self-reference is forbidden")
+        if rel in TELEMETRY_OUTPUTS:
+            raise ValueError(f"telemetry output listed in semantic manifest: {rel}")
+        path = output_root / rel
+        if not path.exists():
+            raise FileNotFoundError(f"missing manifest entry: {rel}")
+        if strict_byte_provenance:
+            if manifest.get("manifest_schema_version") != 2:
+                raise ValueError("strict byte provenance requires manifest_schema_version=2")
+            required = {"relative_path", "size_bytes", "raw_sha256", "canonical_semantic_sha256", "semantic_role"}
+            if not required.issubset(item):
+                raise ValueError(f"manifest entry missing strict fields: {rel}")
+            if path.stat().st_size != int(item["size_bytes"]):
+                raise ValueError(f"semantic output size mismatch: {rel}")
+            if _sha256_file_bytes(path) != item["raw_sha256"]:
+                raise ValueError(f"semantic output raw hash mismatch: {rel}")
+            if canonical_semantic_sha256(path) != item["canonical_semantic_sha256"]:
+                raise ValueError(f"semantic output canonical hash mismatch: {rel}")
+            if path.stat().st_mtime_ns > manifest_path.stat().st_mtime_ns:
+                raise ValueError(f"semantic output modified after manifest finalization: {rel}")
+        else:
+            import hashlib
+
+            expected = item.get("sha256") or item.get("canonical_semantic_sha256")
+            if hashlib.sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest() != expected:
+                raise ValueError(f"semantic output hash mismatch: {rel}")
+    expected_semantic = {name for name in SEMANTIC_OUTPUTS if name != "coverage_cost_semantic_manifest.json"}
+    if strict_byte_provenance:
+        if seen != expected_semantic:
+            raise ValueError(f"strict semantic manifest coverage mismatch: missing={sorted(expected_semantic - seen)} extra={sorted(seen - expected_semantic)}")
+        known_nonsemantic = set(TELEMETRY_OUTPUTS) | {"coverage_cost_semantic_manifest.json"}
+        unmanifested = []
+        for path in output_root.iterdir():
+            if not path.is_file() or path.suffix not in {".json", ".csv"}:
+                continue
+            name = path.name
+            if name not in expected_semantic and name not in known_nonsemantic:
+                unmanifested.append(name)
+        if unmanifested:
+            raise ValueError(f"extra unmanifested semantic files: {sorted(unmanifested)}")
+        if manifest.get("manifest_written_after_all_semantic_outputs_finalized") is not True:
+            raise ValueError("manifest finalization flag missing")
+        if manifest.get("manifest_excludes_itself_from_file_entries") is not True:
+            raise ValueError("manifest self-exclusion flag missing")
+        if manifest.get("telemetry_excluded_from_semantic_bundle") is not True:
+            raise ValueError("telemetry exclusion flag missing")
+    return {
+        "manifest_schema_version": manifest.get("manifest_schema_version", 1),
+        "manifest_entry_count": len(entries),
+        "strict_byte_provenance": strict_byte_provenance,
+    }
+
+
+def build_report(config_path: Path, output_root: Path, verify_results: bool, strict_byte_provenance: bool = False) -> dict[str, Any]:
     config = _load_yaml(config_path)
     validate_config(config)
     upstream = validate_upstream()
+    inventory_before = _root_inventory(output_root)
     source_audit_path = output_root / "zinc_source_audit.json"
     source_audit = json.loads(source_audit_path.read_text(encoding="utf-8")) if source_audit_path.exists() else {}
     gate_path = output_root / "coverage_cost_gate.json"
@@ -135,13 +222,10 @@ def build_report(config_path: Path, output_root: Path, verify_results: bool) -> 
             raise ValueError("selected K does not match rule")
         if select_R(cycle_rows, records, max_cycles_budget=budgets["max_cycles"], max_incidence_budget=budgets["max_raw_cycle_node_incidences"])["selected_R"] != selected["selected_R"]:
             raise ValueError("selected R does not match rule")
-        manifest = json.loads((output_root / "coverage_cost_semantic_manifest.json").read_text(encoding="utf-8"))
-        for item in manifest["semantic_outputs"]:
-            path = output_root / item["path"]
-            import hashlib
-
-            if hashlib.sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest() != item["sha256"]:
-                raise ValueError(f"semantic output hash mismatch: {item['path']}")
+        report["manifest_validation"] = _validate_manifest_entries(output_root, strict_byte_provenance=strict_byte_provenance)
+        if inventory_before != _root_inventory(output_root):
+            raise ValueError("validator is not write-free")
+        report["validation_write_free"] = True
         report.update(gate)
     return report
 
@@ -153,9 +237,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--verify-results", action="store_true")
+    parser.add_argument("--strict-byte-provenance", action="store_true")
     args = parser.parse_args(argv)
     try:
-        report = build_report(args.config, args.output_root, args.verify_results)
+        report = build_report(args.config, args.output_root, args.verify_results, strict_byte_provenance=args.strict_byte_provenance)
         exit_code = 0
     except Exception as exc:
         report = {
