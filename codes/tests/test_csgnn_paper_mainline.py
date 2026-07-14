@@ -273,15 +273,15 @@ def test_neural_model_implemented_is_recorded():
     assert gate["implementation_complete"] is False
     assert gate["zinc_pilot_v1_approval_invalidated"] is True
     assert gate["zinc_pilot_v1_approval_usable"] is False
-    assert gate["zinc_pilot_v2_production_path_complete"] is True
+    assert gate["zinc_pilot_v2_production_path_complete"] is False
     assert gate["prediction_head_implemented"] is True
     assert gate["training_runner_implemented"] is True
-    assert gate["cpu_training_smoke_complete"] is True
-    assert gate["production_contract_smoke_complete"] is True
-    assert gate["zinc_three_seed_pilot_v2_approved"] is True
+    assert gate["cpu_training_smoke_complete"] is False
+    assert gate["production_contract_smoke_complete"] is False
+    assert gate["zinc_three_seed_pilot_v2_approved"] is False
     assert gate["zinc_three_seed_pilot_v2_complete"] is False
-    assert gate["gpu_execution_approved"] is True
-    assert gate["gpu_pilot_execution_approved"] is True
+    assert gate["gpu_execution_approved"] is False
+    assert gate["gpu_pilot_execution_approved"] is False
     assert gate["final_seed_execution_approved"] is False
     assert gate["pruning_specificity_execution_approved"] is False
     assert gate["automatic_postprocessing_approved"] is False
@@ -367,4 +367,9 @@ def test_zinc_pilot_approval_records_d11g_identity():
     assert gate["zinc_pilot_v2_implementation_tree"] == "594abcea60588aa2aae29c31d18b8d74b9d4a8f9"
     assert gate["zinc_pilot_v2_cpu_smoke_evidence_sha256"] == "a63b5d569335d198121bafedea6dab4d2d7914020d2e138fbef19db17704ce07"
     assert gate["zinc_pilot_v2_contract_smoke_evidence_sha256"] == "28dc7a602a8664805c2a28a9141ec5fc274ff1b649002a296d17621b1c4b24a2"
-    assert gate["implementation_complete"] is False
+    assert gate["zinc_pilot_v2_approval_invalidated"] is True
+    assert gate["zinc_pilot_v2_approval_usable"] is False
+    assert gate["zinc_pilot_v2_execution_approved"] is False
+    assert gate["zinc_pilot_v3_production_path_complete"] is False
+    assert gate["zinc_pilot_v3_approved"] is False
+    assert gate["zinc_pilot_v3_complete"] is False

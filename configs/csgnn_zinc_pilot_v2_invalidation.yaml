@@ -1,0 +1,21 @@
+invalidation_schema_version: 1
+invalidated_protocol: configs/csgnn_zinc_pilot_protocol_v2.yaml
+invalidated_approval: configs/csgnn_zinc_pilot_approval_v2.yaml
+implementation_commit: ba76b5ba4ed066cb70d875e1470797c42f13284c
+approval_commit: a896021ccefc70ecd2098d7d2bb4632280701df3
+audit_path: results/csgnn/zinc_pilot_v2/current_progress_audit.json
+audit_sha256: acca9eabcee74b4194891db5b02c41f30a7479ac14cdc1e49953fc06d3c0ff02
+primary_status: unsafe_incomplete_production_lifecycle
+reasons:
+  - resume_validation_without_state_restoration
+  - completed_run_can_be_rewritten
+  - test_loaded_before_selection_freeze
+  - nondataloader_production_batching
+  - incomplete_rng_restore
+  - incomplete_completion_validation
+  - hardcoded_contract_smoke
+  - hardcoded_validator_gates
+  - malformed_ok_postprocessing_crash
+gpu_execution_authorized: false
+pilot_observations_produced: false
+superseded_by_protocol: configs/csgnn_zinc_pilot_protocol_v3.yaml
