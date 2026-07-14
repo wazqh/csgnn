@@ -1,0 +1,171 @@
+protocol_schema:
+  name: csgnn_zinc_pilot_protocol_v2
+  version: 2
+  phase: D.11G-R1
+  dataset: ZINC-12K
+protocol_version: csgnn_zinc_pilot_protocol_v2
+source_lineage:
+  parent_commit: 7cf33a74ad1091c055cb602241b28dbe98d060f3
+  invalidates: configs/csgnn_zinc_pilot_approval_v1.yaml
+  invalidation_record: configs/csgnn_zinc_pilot_v1_invalidation.yaml
+  d11e_accepted_root: results/csgnn/zinc_coverage_cost_v1/accepted_v2
+  d11f_acceptance_path: configs/csgnn_zinc_v4_cache_acceptance_v2.yaml
+accepted_dataset:
+  dataset_id: ZINC-12K
+  dataset_source_digest: 0e82a286a8b30212a8e6ae76c762e041cc17e7c5cc4132d9132793f8145a300f
+  split_counts:
+    train: 10000
+    validation: 1000
+    test: 1000
+accepted_structure_cache:
+  selected_K: 4
+  selected_R: 6
+  structural_semantic_sha256: c1c6f25961fdc7059e13b31a2616b6fe282e064a493a500f7e369880063e6bb4
+  collection_cache_identity_sha256: e5c920beed0717e4157ca702fe5419728ecf02a94ae06fdb6e92b3214cd3fdd1
+  cache_collection_integrity_sha256: f4621e37ac119e22c65ec31f22ee5a09b58c55d905a2a1ce78f55f55b01b859f
+  cache_root_content_digest: d0147d285a458653dbd1c044096c8c168d8383357655cc8e63f07b1f8c4b0f47
+  artifact_count: 12000
+  feature_schema_sha256: a98c5456f9b89aa488e930949ada79f248eeb317441b1de6d255f0b80404a4db
+  adapter_identity_sha256: a6a608b8f9d3b43fbaab362096c3b20a20989bc51cea8b30586a22501a296c33
+task_contract:
+  target_adapter: codes/csgnn/zinc_task_adapter_v1.py
+  target_record: ZINCTaskTargetV1
+  target_dtype: float32
+  target_normalization: none
+  target_enters_cache_identity: false
+  target_serialized_into_v4_cache: false
+model_contract:
+  implementation: codes/csgnn/zinc_regression_v1.py
+  hidden_dim: 64
+  num_layers: 4
+  K: 4
+  R: 6
+  dropout: 0.0
+  readout: sum
+  path_gate_init: 0.1
+  cycle_gate_init: 0.1
+  prediction_head: [64, 64, 1]
+  prediction_head_activation: GELU
+  shared_prediction_head: true
+  lstm: false
+variant_contract:
+  variants:
+    - base_gine
+    - hop_gine_geodesic
+    - cc_witness_gine
+    - full_csgnn_geodesic_cc
+  presentation_aliases:
+    base_gine: Base GINE
+    hop_gine_geodesic: CSGNN-P
+    cc_witness_gine: CSGNN-C
+    full_csgnn_geodesic_cc: CSGNN-Full
+initialization_contract:
+  paired_by_seed: true
+  common_modules:
+    - node_feature_encoder_state
+    - edge_feature_encoder_state
+    - base_gine_stack_state
+    - prediction_head_state
+  required_hashes:
+    - common_initialization_sha256
+    - structural_initialization_sha256
+    - full_initialization_sha256
+training_contract:
+  optimizer: Adam
+  learning_rate: 0.001
+  weight_decay: 0.0
+  loss: L1
+  batch_size: 128
+  max_epochs: 300
+  early_stopping_patience: 50
+  early_stopping_min_delta: 0.0
+  gradient_clip_norm: 5.0
+  scheduler: none
+  dtype: float32
+  AMP: false
+  target_normalization: none
+  train_shuffle: true
+  validation_shuffle: false
+  test_shuffle: false
+  num_workers: 0
+  pin_memory: false
+production_training_path_required: true
+best_checkpoint_selection_required: true
+test_once_required: true
+blocked_decision_states_required: true
+strict_resume_policy_required: true
+run_completion_written_last: true
+validation_contract:
+  metric: validation_mae
+  complete_split_required: true
+  graph_weighted_global_mae: true
+  checkpoint_selection: lowest_validation_mae
+  tie_replaces_best: false
+test_contract:
+  descriptive_only: true
+  test_evaluation_count: 1
+  can_select_checkpoint: false
+  can_change_early_stopping: false
+  can_change_decision: false
+checkpoint_contract:
+  schema_version: 2
+  required_files: [best.pt, last.pt]
+  atomic_writes: true
+  strict_resume_identity: true
+result_contract:
+  production_result_root: results/zinc/pilot_v2_k4_r6
+  production_checkpoint_root: checkpoints/zinc/pilot_v2_k4_r6
+  production_log_root: logs/zinc/pilot_v2_k4_r6
+  cpu_smoke_root: results/csgnn/zinc_pilot_v2/cpu_smoke
+  contract_smoke_root: results/csgnn/zinc_pilot_v2/contract_smoke
+  runtime_outputs_committed: false
+comparison_contract:
+  seeds: [0, 1, 2]
+  run_count: 12
+  primary: full_vs_path
+  primary_left_variant: full_csgnn_geodesic_cc
+  primary_right_variant: hop_gine_geodesic
+  primary_delta: validation_MAE_Full - validation_MAE_P
+  lower_is_better: true
+  secondary:
+    - path_vs_base
+    - cycle_vs_base
+decision_contract:
+  values:
+    - proceed_candidate
+    - stop_candidate
+    - blocked_incomplete
+    - blocked_contract_failure
+  primary_rule:
+    complete_runs_required: 12
+    paired_full_path_observations_required: 3
+    mean_validation_delta_left_minus_right_lt_zero: true
+    favorable_seed_count_at_least: 2
+    test_metrics_used: false
+determinism_contract:
+  pythonhashseed_required: true
+  python_random_seed_required: true
+  numpy_seed_required: true
+  torch_cpu_seed_required: true
+  torch_cuda_seed_required_when_gpu: true
+  cublas_workspace_config: ":4096:8"
+  deterministic_epoch_order_sha256: true
+  amp: disabled
+execution_approvals:
+  cpu_training_smoke: true
+  contract_smoke: true
+  gpu_preflight: true
+  gpu_pilot_execution: false
+  final_seed_execution: false
+  pruning_specificity_execution: false
+  automatic_postprocessing: false
+  automatic_next_phase: false
+  neural_training_approved: false
+claim_boundaries:
+  all_original_molecular_bonds_remain_in_gine_channel: true
+  pilot_tests_predictive_utility_not_corrected_theorem: true
+  no_sota_claim: true
+  no_significance_claim_from_three_seeds: true
+  no_universal_superiority_claim: true
+  no_exact_reproduction_claim: true
+  test_metrics_cannot_determine_pilot_decision: true

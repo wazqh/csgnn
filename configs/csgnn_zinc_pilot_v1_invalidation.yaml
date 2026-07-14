@@ -1,0 +1,11 @@
+invalidation_schema_version: 1
+invalidated_protocol: configs/csgnn_zinc_pilot_protocol_v1.yaml
+invalidated_approval: configs/csgnn_zinc_pilot_approval_v1.yaml
+implementation_commit: 5f2f307c31c029fc72c5c7d1df63af2f5b460527
+approval_commit: 7cf33a74ad1091c055cb602241b28dbe98d060f3
+audit_evidence_path: results/csgnn/zinc_pilot_v1/d11g_existing_commit_audit.json
+invalidation_reason: production_train_path_not_implemented
+secondary_reason: blocked_decision_states_not_implemented
+gpu_execution_authorized: false
+pilot_observations_produced: false
+superseded_by_protocol: configs/csgnn_zinc_pilot_protocol_v2.yaml
