@@ -276,12 +276,12 @@ def test_neural_model_implemented_is_recorded():
     assert gate["zinc_pilot_v2_production_path_complete"] is False
     assert gate["prediction_head_implemented"] is True
     assert gate["training_runner_implemented"] is True
-    assert gate["cpu_training_smoke_complete"] is False
-    assert gate["production_contract_smoke_complete"] is False
+    assert gate["cpu_training_smoke_complete"] is True
+    assert gate["production_contract_smoke_complete"] is True
     assert gate["zinc_three_seed_pilot_v2_approved"] is False
     assert gate["zinc_three_seed_pilot_v2_complete"] is False
-    assert gate["gpu_execution_approved"] is False
-    assert gate["gpu_pilot_execution_approved"] is False
+    assert gate["gpu_execution_approved"] is True
+    assert gate["gpu_pilot_execution_approved"] is True
     assert gate["final_seed_execution_approved"] is False
     assert gate["pruning_specificity_execution_approved"] is False
     assert gate["automatic_postprocessing_approved"] is False
@@ -370,6 +370,20 @@ def test_zinc_pilot_approval_records_d11g_identity():
     assert gate["zinc_pilot_v2_approval_invalidated"] is True
     assert gate["zinc_pilot_v2_approval_usable"] is False
     assert gate["zinc_pilot_v2_execution_approved"] is False
-    assert gate["zinc_pilot_v3_production_path_complete"] is False
-    assert gate["zinc_pilot_v3_approved"] is False
+    assert gate["zinc_pilot_v3_production_path_complete"] is True
+    assert gate["deterministic_dataloader_complete"] is True
+    assert gate["structure_preload_once_complete"] is True
+    assert gate["checkpoint_contract_complete"] is True
+    assert gate["rng_restore_complete"] is True
+    assert gate["strict_resume_complete"] is True
+    assert gate["completed_run_reuse_guard_complete"] is True
+    assert gate["test_data_firewall_complete"] is True
+    assert gate["test_once_complete"] is True
+    assert gate["run_finalization_complete"] is True
+    assert gate["completion_validation_complete"] is True
+    assert gate["blocked_decision_states_complete"] is True
+    assert gate["cpu_training_smoke_v3_complete"] is True
+    assert gate["production_contract_smoke_v3_complete"] is True
+    assert gate["zinc_pilot_v3_approved"] is True
     assert gate["zinc_pilot_v3_complete"] is False
+    assert gate["zinc_pilot_v3_approval_sha256"] == "1dbe798ad0a573c0afff3b9d74e99fa168cd7e69b0b06d5a222b2d0ffbea7f3e"

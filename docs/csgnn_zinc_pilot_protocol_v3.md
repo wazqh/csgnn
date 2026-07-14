@@ -80,6 +80,8 @@ The CPU-only bounded smoke uses 32 train and 16 validation graphs, two train bat
 
 Approval is issued only from clean post-implementation-commit evidence and binds its raw hashes and all scientific/cache/source identities.
 
+The exact approval is `configs/csgnn_zinc_pilot_approval_v3.yaml`; it authorizes only the twelve-run v3 matrix and no later phase.
+
 ## 21. GPU execution boundary
 
 The manual script maps physical GPU 1 to logical `cuda:0`, runs sequentially, and never builds cache, postprocesses, or advances phases. R2 does not execute it.

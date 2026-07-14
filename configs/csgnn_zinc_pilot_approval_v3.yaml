@@ -1,0 +1,78 @@
+approval_schema_version: 3
+approval_status: approved_zinc_three_seed_pilot_v3_only
+approval_scope: exact_12_run_k4_r6_v3_production_matrix
+supersedes: configs/csgnn_zinc_pilot_approval_v2.yaml
+v2_invalidation_path: configs/csgnn_zinc_pilot_v2_invalidation.yaml
+implementation_commit: 6875cdb01c91a6a86ddb4d8fc2f25a0e3d068358
+implementation_tree: eff27c1e8ea7e1ffac39b8a40708a91d49df4b7c
+implementation_worktree_clean: true
+dataset_id: ZINC-12K
+dataset_source_digest: 0e82a286a8b30212a8e6ae76c762e041cc17e7c5cc4132d9132793f8145a300f
+feature_schema_sha256: a98c5456f9b89aa488e930949ada79f248eeb317441b1de6d255f0b80404a4db
+adapter_identity_sha256: a6a608b8f9d3b43fbaab362096c3b20a20989bc51cea8b30586a22501a296c33
+selected_K: 4
+selected_R: 6
+structural_semantic_sha256: c1c6f25961fdc7059e13b31a2616b6fe282e064a493a500f7e369880063e6bb4
+cache_root: /data3/qhu/CSGNN/cache/csgnn/prepared_v4/exact_hops_2_4__cc_witness_len3_6__incidence_edges_v4/c1c6f25961fdc7059e13b31a2616b6fe282e064a493a500f7e369880063e6bb4/zinc12k_0e82a286a8b30212a8e6ae76c762e041cc17e7c5cc4132d9132793f8145a300f
+cache_collection_integrity_sha256: f4621e37ac119e22c65ec31f22ee5a09b58c55d905a2a1ce78f55f55b01b859f
+cache_root_content_digest: d0147d285a458653dbd1c044096c8c168d8383357655cc8e63f07b1f8c4b0f47
+protocol_path: configs/csgnn_zinc_pilot_protocol_v3.yaml
+protocol_sha256: 8f3e30aec47da4d29f44bcea6c5f9be5c5a6662a6b642a66f1198bae74e5b234
+variants: [base_gine, hop_gine_geodesic, cc_witness_gine, full_csgnn_geodesic_cc]
+seeds: [0, 1, 2]
+run_count: 12
+model_profile:
+  hidden_dim: 64
+  num_layers: 4
+  K: 4
+  R: 6
+  dropout: 0.0
+  readout: sum
+  path_gate_init: 0.1
+  cycle_gate_init: 0.1
+  prediction_head: [64, 64, 1]
+  prediction_head_activation: GELU
+training_profile:
+  optimizer: Adam
+  learning_rate: 0.001
+  weight_decay: 0.0
+  loss: L1
+  batch_size: 128
+  max_epochs: 300
+  patience: 50
+  min_delta: 0.0
+  gradient_clip_norm: 5.0
+  scheduler: none
+  dtype: float32
+  AMP: false
+  target_normalization: none
+  num_workers: 0
+  pin_memory: false
+primary_comparison:
+  left_variant: full_csgnn_geodesic_cc
+  right_variant: hop_gine_geodesic
+  metric: validation_mae
+  delta: full_minus_hop
+  favorable: delta < 0
+decision_rule:
+  complete_runs_required: 12
+  paired_full_hop_observations_required: 3
+  mean_delta_lt_zero: true
+  favorable_seed_count_at_least: 2
+  test_metrics_used: false
+result_root: results/zinc/pilot_v3_k4_r6
+checkpoint_root: checkpoints/zinc/pilot_v3_k4_r6
+log_root: logs/zinc/pilot_v3_k4_r6
+cpu_smoke_evidence_path: results/csgnn/zinc_pilot_v3/cpu_smoke/cpu_smoke_evidence.json
+cpu_smoke_evidence_sha256: f7f54ad2a37c2d1ad3c0865b4937c585dd3dbeeda28392a9ff635fd7e27f4159
+contract_smoke_evidence_path: results/csgnn/zinc_pilot_v3/contract_smoke/contract_smoke_evidence.json
+contract_smoke_evidence_sha256: cc2d67817f86a35398ae9e2b09ae8d456f7aaab50adcecf7df63dc508778ba65
+physical_gpu: 1
+cuda_visible_devices: "1"
+logical_device: cuda:0
+gpu_pilot_execution_approved: true
+final_seed_execution_approved: false
+pruning_specificity_execution_approved: false
+automatic_postprocessing_approved: false
+automatic_next_phase_approved: false
+paper_exact_reproduction_approved: false
