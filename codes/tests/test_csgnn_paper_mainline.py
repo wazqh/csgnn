@@ -271,11 +271,20 @@ def test_neural_model_implemented_is_recorded():
     assert gate["full_v4_cache_strictly_validated"] is True
     assert gate["tiny_cpu_integration_complete"] is True
     assert gate["implementation_complete"] is False
-    assert gate["prediction_head_implemented"] is False
-    assert gate["training_runner_implemented"] is False
-    assert gate["gpu_execution_approved"] is False
+    assert gate["prediction_head_implemented"] is True
+    assert gate["training_runner_implemented"] is True
+    assert gate["cpu_training_smoke_complete"] is True
+    assert gate["zinc_three_seed_pilot_approved"] is True
+    assert gate["zinc_three_seed_pilot_complete"] is False
+    assert gate["gpu_execution_approved"] is True
+    assert gate["gpu_pilot_execution_approved"] is True
+    assert gate["final_seed_execution_approved"] is False
+    assert gate["pruning_specificity_execution_approved"] is False
+    assert gate["automatic_next_phase_approved"] is False
     assert gate["neural_training_approved"] is False
     assert gate["paper_exact_reproduction_approved"] is False
+    assert gate["zinc_pilot_protocol_path"] == "configs/csgnn_zinc_pilot_protocol_v1.yaml"
+    assert gate["zinc_pilot_approval_path"] == "configs/csgnn_zinc_pilot_approval_v1.yaml"
     assert gate["selected_zinc_K"] == 4
     assert gate["selected_zinc_R"] == 6
     assert gate["accepted_zinc_cache_acceptance_path"] == "configs/csgnn_zinc_v4_cache_acceptance_v2.yaml"
@@ -343,3 +352,10 @@ def test_historical_pilot_files_remain_unchanged():
         path = ROOT / item["path"]
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         assert digest == item["sha256"]
+
+
+def test_zinc_pilot_approval_records_d11g_identity():
+    gate = _gate()
+    assert gate["zinc_pilot_implementation_commit"] == "5f2f307c31c029fc72c5c7d1df63af2f5b460527"
+    assert gate["zinc_pilot_implementation_tree"] == "5cf06a2a52e562bb8a87c27ef8448d15beaa7a5f"
+    assert gate["implementation_complete"] is False

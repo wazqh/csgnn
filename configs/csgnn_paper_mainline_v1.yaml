@@ -461,11 +461,22 @@ implementation_gates:
   full_v4_cache_complete: true
   full_v4_cache_strictly_validated: true
   tiny_cpu_integration_complete: true
-  prediction_head_implemented: false
-  training_runner_implemented: false
-  gpu_execution_approved: false
+  prediction_head_implemented: true
+  training_runner_implemented: true
+  cpu_training_smoke_complete: true
+  zinc_three_seed_pilot_approved: true
+  zinc_three_seed_pilot_complete: false
+  gpu_execution_approved: true
+  gpu_pilot_execution_approved: true
+  final_seed_execution_approved: false
+  pruning_specificity_execution_approved: false
+  automatic_next_phase_approved: false
   neural_training_approved: false
   paper_exact_reproduction_approved: false
+  zinc_pilot_protocol_path: configs/csgnn_zinc_pilot_protocol_v1.yaml
+  zinc_pilot_approval_path: configs/csgnn_zinc_pilot_approval_v1.yaml
+  zinc_pilot_implementation_commit: 5f2f307c31c029fc72c5c7d1df63af2f5b460527
+  zinc_pilot_implementation_tree: 5cf06a2a52e562bb8a87c27ef8448d15beaa7a5f
   selected_zinc_K: 4
   selected_zinc_R: 6
   accepted_zinc_cache_root_digest: d0147d285a458653dbd1c044096c8c168d8383357655cc8e63f07b1f8c4b0f47

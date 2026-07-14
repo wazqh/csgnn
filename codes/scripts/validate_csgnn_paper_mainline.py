@@ -54,6 +54,11 @@ def main(argv: list[str] | None = None) -> int:
             "full_v4_cache_complete": False,
             "full_v4_cache_strictly_validated": False,
             "tiny_cpu_integration_complete": False,
+            "prediction_head_implemented": False,
+            "training_runner_implemented": False,
+            "cpu_training_smoke_complete": False,
+            "zinc_three_seed_pilot_approved": False,
+            "zinc_three_seed_pilot_complete": False,
             "neural_training_approved": False,
             "error": str(exc),
         }
