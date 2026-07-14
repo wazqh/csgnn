@@ -20,7 +20,9 @@ from csgnn.zinc_training_contracts_v3 import (  # noqa: E402
     load_zinc_pilot_protocol_v3, restore_rng_state_v3, train_order_for_epoch_v3,
     train_order_sha256_v3, validate_run_completion_v3, validate_zinc_pilot_protocol_v3,
 )
-from scripts.postprocess_csgnn_zinc_pilot_v3 import exercise_decision_fixtures_v3  # noqa: E402
+from scripts.postprocess_csgnn_zinc_pilot_v3 import (  # noqa: E402
+    build_postprocess_v3, exercise_decision_fixtures_v3,
+)
 
 TEST_NAMES = [
     "v2_invalidation_parses", "v2_approval_cannot_authorize_v3_train", "v2_approval_cannot_authorize_v2_gpu_after_invalidation", "v3_runner_rejects_v1_approval", "v3_runner_rejects_v2_approval",
@@ -36,9 +38,11 @@ TEST_NAMES = [
     "contract_smoke_uses_production_lifecycle", "actual_best_checkpoint_exercised", "actual_test_guard_exercised", "actual_strict_resume_exercised", "actual_completion_validator_exercised", "actual_blocked_states_exercised", "no_hardcoded_lifecycle_success_booleans_accepted",
     "cpu_smoke_four_variants_pass", "cpu_smoke_no_test_adapter_access", "cpu_smoke_dataloader_used", "accepted_cache_unchanged", "enabled_branches_active", "cpu_smoke_nonpilot_scope",
     "gpu_script_exact_v3_approval", "gpu1_only", "logical_cuda0", "no_gpu0_cuda1", "no_fallback", "sequential", "no_cache_build", "no_automatic_postprocess", "no_automatic_next_phase",
-    "all_previous_962_tests_registered", "upstream_validators_pass", "accepted_cache_digest_unchanged", "no_real_cuda_execution", "no_production_v3_observations", "final_seeds_false", "exact_reproduction_false",
+    "all_previous_962_tests_registered", "upstream_validators_pass", "accepted_cache_digest_unchanged", "no_real_cuda_execution", "no_accepted_complete_v3_pilot_matrix", "existing_v3_runtime_artifacts_are_diagnostic_only",
+    "v3_acceptance_absent_root", "v3_acceptance_one_partial_run", "v3_acceptance_two_completed_one_partial", "v3_acceptance_twelve_with_one_malformed", "v3_acceptance_twelve_valid_without_accepted_decision", "v3_acceptance_explicitly_blocked_incomplete_decision",
+    "final_seeds_false", "pruning_specificity_false", "exact_reproduction_false",
 ]
-assert len(TEST_NAMES) == 109
+assert len(TEST_NAMES) == 117
 
 
 def _text(relative: str) -> str: return (ROOT / relative).read_text(encoding="utf-8")
@@ -110,6 +114,175 @@ def test_complete_fail_stop_candidate() -> None: assert _decision_fixture()["sto
 def test_malformed_ok_does_not_crash() -> None: assert _decision_fixture()["malformed"] == "blocked_contract_failure"
 
 
+def _approved_production_identity(variant: str, seed: int) -> dict:
+    approval = yaml.safe_load(_text("configs/csgnn_zinc_pilot_approval_v3.yaml"))
+    return canonical_run_identity_v3(
+        variant,
+        seed,
+        "production",
+        implementation_commit=approval["implementation_commit"],
+        implementation_tree=approval["implementation_tree"],
+    )
+
+
+def _fixture_identity(variant: str, seed: int) -> dict:
+    return canonical_run_identity_v3(
+        variant, seed, "production", implementation_commit="fixture", implementation_tree="fixture"
+    )
+
+
+def _valid_fixture_completion(_path: Path, expected: dict) -> dict:
+    value = 0.20 + expected["seed"] * 0.01
+    if expected["variant"] == "full_csgnn_geodesic_cc": value += 0.02
+    return {
+        "valid": True,
+        "failure_types": [],
+        "completion": {
+            "approved_as_pilot_observation": True,
+            "best_epoch": 2,
+            "test_mae": 999.0,
+            "validation_mae": value,
+        },
+    }
+
+
+def _write_fixture_completion(root: Path, variant: str, seed: int) -> None:
+    run_dir = root / variant / f"seed_{seed}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    atomic_json_write_v3(run_dir / "run_completion.json", {"fixture": True})
+
+
+def _v3_matrix_acceptance_state(
+    result_root: Path,
+    *,
+    identity_factory=_fixture_identity,
+    validator=validate_run_completion_v3,
+    decision_path: Path | None = None,
+) -> dict:
+    payload = build_postprocess_v3(
+        result_root, identity_factory=identity_factory, validator=validator
+    )
+    exact_valid_matrix = (
+        payload.get("expected_run_count") == 12
+        and payload.get("observed_complete_count") == 12
+        and payload.get("decision") in {"proceed_candidate", "stop_candidate"}
+    )
+    decision_path = decision_path or result_root / "postprocessed/pilot_decision.json"
+    try:
+        explicit_gate = json.loads(decision_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        explicit_gate = {}
+    accepted = (
+        exact_valid_matrix
+        and explicit_gate.get("accepted_complete_matrix") is True
+        and explicit_gate.get("acceptance_status") == "accepted_complete_v3_pilot_matrix"
+        and explicit_gate.get("expected_run_count") == 12
+        and explicit_gate.get("observed_complete_count") == 12
+        and explicit_gate.get("decision") == payload.get("decision")
+    )
+    return {
+        "accepted_complete_matrix": accepted,
+        "exact_valid_matrix": exact_valid_matrix,
+        "postprocess": payload,
+        "runtime_artifacts_reusable_as_final_observations": accepted,
+    }
+
+
+def test_v3_acceptance_absent_root() -> None:
+    root = _tmp("acceptance_absent") / "missing"
+    state = _v3_matrix_acceptance_state(root)
+    assert state["postprocess"]["decision"] == "blocked_incomplete"
+    assert state["accepted_complete_matrix"] is False
+
+
+def test_v3_acceptance_one_partial_run() -> None:
+    root = _tmp("acceptance_one_partial")
+    partial = root / PILOT_VARIANTS[0] / "seed_0"
+    partial.mkdir(parents=True)
+    atomic_json_write_v3(partial / "run_config.json", {"partial": True})
+    state = _v3_matrix_acceptance_state(root)
+    assert len(state["postprocess"]["partial_run_identities"]) == 1
+    assert state["postprocess"]["decision"] == "blocked_incomplete"
+    assert state["accepted_complete_matrix"] is False
+
+
+def test_v3_acceptance_two_completed_one_partial() -> None:
+    root = _tmp("acceptance_two_completed_one_partial")
+    _write_fixture_completion(root, PILOT_VARIANTS[0], 0)
+    _write_fixture_completion(root, PILOT_VARIANTS[1], 0)
+    partial = root / PILOT_VARIANTS[2] / "seed_0"
+    partial.mkdir(parents=True)
+    atomic_json_write_v3(partial / "run_config.json", {"partial": True})
+    state = _v3_matrix_acceptance_state(root, validator=_valid_fixture_completion)
+    assert state["postprocess"]["observed_complete_count"] == 2
+    assert len(state["postprocess"]["partial_run_identities"]) == 1
+    assert state["accepted_complete_matrix"] is False
+    assert state["runtime_artifacts_reusable_as_final_observations"] is False
+
+
+def test_v3_acceptance_twelve_with_one_malformed() -> None:
+    root = _tmp("acceptance_one_malformed")
+    for seed in (0, 1, 2):
+        for variant in PILOT_VARIANTS: _write_fixture_completion(root, variant, seed)
+    def validator(path: Path, expected: dict) -> dict:
+        if expected["variant"] == PILOT_VARIANTS[0] and expected["seed"] == 0:
+            return {"valid": False, "failure_types": ["malformed_fixture"]}
+        return _valid_fixture_completion(path, expected)
+    state = _v3_matrix_acceptance_state(root, validator=validator)
+    assert state["postprocess"]["decision"] == "blocked_contract_failure"
+    assert state["postprocess"]["observed_complete_count"] == 11
+    assert len(state["postprocess"]["failed_run_identities"]) == 1
+    assert state["accepted_complete_matrix"] is False
+
+
+def test_v3_acceptance_twelve_valid_without_accepted_decision() -> None:
+    root = _tmp("acceptance_valid_without_decision")
+    for seed in (0, 1, 2):
+        for variant in PILOT_VARIANTS: _write_fixture_completion(root, variant, seed)
+    state = _v3_matrix_acceptance_state(root, validator=_valid_fixture_completion)
+    assert state["exact_valid_matrix"] is True
+    assert state["postprocess"]["decision"] == "stop_candidate"
+    assert state["accepted_complete_matrix"] is False
+
+
+def test_v3_acceptance_explicitly_blocked_incomplete_decision() -> None:
+    root = _tmp("acceptance_blocked_decision")
+    partial = root / PILOT_VARIANTS[0] / "seed_0"
+    partial.mkdir(parents=True)
+    atomic_json_write_v3(partial / "run_config.json", {"partial": True})
+    decision_path = root / "postprocessed/pilot_decision.json"
+    atomic_json_write_v3(
+        decision_path,
+        {
+            "accepted_complete_matrix": False,
+            "acceptance_status": "blocked_incomplete",
+            "decision": "blocked_incomplete",
+            "expected_run_count": 12,
+            "observed_complete_count": 0,
+        },
+    )
+    state = _v3_matrix_acceptance_state(root, decision_path=decision_path)
+    assert state["postprocess"]["decision"] == "blocked_incomplete"
+    assert state["accepted_complete_matrix"] is False
+
+
+def test_no_accepted_complete_v3_pilot_matrix() -> None:
+    state = _v3_matrix_acceptance_state(
+        ROOT / "results/zinc/pilot_v3_k4_r6",
+        identity_factory=_approved_production_identity,
+    )
+    assert state["accepted_complete_matrix"] is False
+
+
+def test_existing_v3_runtime_artifacts_are_diagnostic_only() -> None:
+    root = ROOT / "results/zinc/pilot_v3_k4_r6"
+    if not root.exists(): return
+    state = _v3_matrix_acceptance_state(root, identity_factory=_approved_production_identity)
+    assert state["accepted_complete_matrix"] is False
+    assert state["runtime_artifacts_reusable_as_final_observations"] is False
+    assert state["postprocess"]["decision"] in {"blocked_incomplete", "blocked_contract_failure", "proceed_candidate", "stop_candidate"}
+
+
 def test_gpu_script_exact_v3_approval() -> None: assert "--approval configs/csgnn_zinc_pilot_approval_v3.yaml" in _text("scripts/run_phase_d11h_zinc_gpu1_v3.sh")
 def test_gpu1_only() -> None: text = _text("scripts/run_phase_d11h_zinc_gpu1_v3.sh"); assert "CUDA_VISIBLE_DEVICES=1" in text and "CUDA_VISIBLE_DEVICES=0" not in text
 def test_logical_cuda0() -> None: assert "--device cuda:0" in _text("scripts/run_phase_d11h_zinc_gpu1_v3.sh")
@@ -118,11 +291,28 @@ def test_no_fallback() -> None: assert "fallback" not in _text("scripts/run_phas
 def test_sequential() -> None: text = _text("scripts/run_phase_d11h_zinc_gpu1_v3.sh"); assert "&" not in text and "xargs" not in text
 def test_no_cache_build() -> None: assert "--build" not in _text("scripts/run_phase_d11h_zinc_gpu1_v3.sh")
 def test_no_automatic_postprocess() -> None: assert "postprocess" not in _text("scripts/run_phase_d11h_zinc_gpu1_v3.sh")
-def test_no_automatic_next_phase() -> None: assert "D.11I" not in _text("scripts/run_phase_d11h_zinc_gpu1_v3.sh")
+def test_no_automatic_next_phase() -> None:
+    assert "D.11I" not in _text("scripts/run_phase_d11h_zinc_gpu1_v3.sh")
+    protocol = yaml.safe_load(_text("configs/csgnn_zinc_pilot_protocol_v3.yaml"))
+    approval = yaml.safe_load(_text("configs/csgnn_zinc_pilot_approval_v3.yaml"))
+    assert protocol["execution_approvals"]["automatic_next_phase"] is False
+    assert approval["automatic_next_phase_approved"] is False
 def test_all_previous_962_tests_registered() -> None:
     for name in ("test_csgnn_zinc_pilot_v2.py", "test_csgnn_zinc_pilot_v1.py", "test_molhiv_runner.py"): assert (ROOT / "codes/tests" / name).exists()
 def test_accepted_cache_digest_unchanged() -> None: assert EXPECTED_CACHE_ROOT_DIGEST == "d0147d285a458653dbd1c044096c8c168d8383357655cc8e63f07b1f8c4b0f47"
 def test_no_real_cuda_execution() -> None: assert "torch.cuda.is_available()" not in _text("codes/experiments/run_zinc_pilot_v3.py")
-def test_no_production_v3_observations() -> None: assert not (ROOT / "results/zinc/pilot_v3_k4_r6").exists()
-def test_final_seeds_false() -> None: assert yaml.safe_load(_text("configs/csgnn_zinc_pilot_protocol_v3.yaml"))["execution_approvals"]["final_seed_execution"] is False
-def test_exact_reproduction_false() -> None: assert yaml.safe_load(_text("configs/csgnn_zinc_pilot_protocol_v3.yaml"))["execution_approvals"]["paper_exact_reproduction"] is False
+def test_final_seeds_false() -> None:
+    protocol = yaml.safe_load(_text("configs/csgnn_zinc_pilot_protocol_v3.yaml"))
+    approval = yaml.safe_load(_text("configs/csgnn_zinc_pilot_approval_v3.yaml"))
+    assert protocol["execution_approvals"]["final_seed_execution"] is False
+    assert approval["final_seed_execution_approved"] is False
+def test_pruning_specificity_false() -> None:
+    protocol = yaml.safe_load(_text("configs/csgnn_zinc_pilot_protocol_v3.yaml"))
+    approval = yaml.safe_load(_text("configs/csgnn_zinc_pilot_approval_v3.yaml"))
+    assert protocol["execution_approvals"]["pruning_specificity_execution"] is False
+    assert approval["pruning_specificity_execution_approved"] is False
+def test_exact_reproduction_false() -> None:
+    protocol = yaml.safe_load(_text("configs/csgnn_zinc_pilot_protocol_v3.yaml"))
+    approval = yaml.safe_load(_text("configs/csgnn_zinc_pilot_approval_v3.yaml"))
+    assert protocol["execution_approvals"]["paper_exact_reproduction"] is False
+    assert approval["paper_exact_reproduction_approved"] is False
