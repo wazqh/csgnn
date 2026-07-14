@@ -1,0 +1,103 @@
+approval_schema_version: 2
+approval_status: approved_zinc_three_seed_pilot_v2_only
+approval_scope: exact_12_run_k4_r6_v2_production_matrix
+supersedes: configs/csgnn_zinc_pilot_approval_v1.yaml
+v1_invalidation_path: configs/csgnn_zinc_pilot_v1_invalidation.yaml
+implementation_commit: ba76b5ba4ed066cb70d875e1470797c42f13284c
+implementation_tree: 594abcea60588aa2aae29c31d18b8d74b9d4a8f9
+implementation_worktree_clean: true
+dataset_id: ZINC-12K
+dataset_source_digest: 0e82a286a8b30212a8e6ae76c762e041cc17e7c5cc4132d9132793f8145a300f
+feature_schema_sha256: a98c5456f9b89aa488e930949ada79f248eeb317441b1de6d255f0b80404a4db
+adapter_identity_sha256: a6a608b8f9d3b43fbaab362096c3b20a20989bc51cea8b30586a22501a296c33
+selected_K: 4
+selected_R: 6
+structural_semantic_sha256: c1c6f25961fdc7059e13b31a2616b6fe282e064a493a500f7e369880063e6bb4
+cache_root: /data3/qhu/CSGNN/cache/csgnn/prepared_v4/exact_hops_2_4__cc_witness_len3_6__incidence_edges_v4/c1c6f25961fdc7059e13b31a2616b6fe282e064a493a500f7e369880063e6bb4/zinc12k_0e82a286a8b30212a8e6ae76c762e041cc17e7c5cc4132d9132793f8145a300f
+cache_collection_integrity_sha256: f4621e37ac119e22c65ec31f22ee5a09b58c55d905a2a1ce78f55f55b01b859f
+cache_root_content_digest: d0147d285a458653dbd1c044096c8c168d8383357655cc8e63f07b1f8c4b0f47
+protocol_path: configs/csgnn_zinc_pilot_protocol_v2.yaml
+protocol_sha256: 90609f1a4eaefff1fbf23e263a1468f454007fce9231d15a7255c132c0f8b430
+variants:
+  - base_gine
+  - hop_gine_geodesic
+  - cc_witness_gine
+  - full_csgnn_geodesic_cc
+presentation_aliases:
+  base_gine: Base GINE
+  hop_gine_geodesic: CSGNN-P
+  cc_witness_gine: CSGNN-C
+  full_csgnn_geodesic_cc: CSGNN-Full
+seeds:
+  - 0
+  - 1
+  - 2
+run_count: 12
+model_profile:
+  hidden_dim: 64
+  num_layers: 4
+  K: 4
+  R: 6
+  dropout: 0.0
+  readout: sum
+  path_gate_init: 0.1
+  cycle_gate_init: 0.1
+  prediction_head:
+    - 64
+    - 64
+    - 1
+  prediction_head_activation: GELU
+training_profile:
+  optimizer: Adam
+  learning_rate: 0.001
+  weight_decay: 0.0
+  loss: L1
+  batch_size: 128
+  max_epochs: 300
+  early_stopping_patience: 50
+  early_stopping_min_delta: 0.0
+  gradient_clip_norm: 5.0
+  scheduler: none
+  dtype: float32
+  AMP: false
+  target_normalization: none
+  num_workers: 0
+  pin_memory: false
+  train_shuffle: true
+  validation_shuffle: false
+  test_shuffle: false
+primary_comparison:
+  name: full_vs_path
+  left_variant: full_csgnn_geodesic_cc
+  right_variant: hop_gine_geodesic
+  metric: validation_mae
+  favorable_delta: negative
+secondary_comparisons:
+  - path_vs_base
+  - cycle_vs_base
+decision_rule:
+  complete_runs_required: 12
+  paired_full_path_observations_required: 3
+  mean_full_minus_path_validation_mae_lt_zero: true
+  full_beats_path_at_least_two_of_three: true
+  no_cache_mismatch: true
+  no_activity_failure: true
+  no_nonfinite_run: true
+  no_contract_failure: true
+  test_metrics_used: false
+result_root: results/zinc/pilot_v2_k4_r6
+checkpoint_root: checkpoints/zinc/pilot_v2_k4_r6
+log_root: logs/zinc/pilot_v2_k4_r6
+cpu_smoke_evidence_path: results/csgnn/zinc_pilot_v2/cpu_smoke/cpu_smoke_evidence.json
+cpu_smoke_evidence_sha256: a63b5d569335d198121bafedea6dab4d2d7914020d2e138fbef19db17704ce07
+contract_smoke_evidence_path: results/csgnn/zinc_pilot_v2/contract_smoke/contract_smoke_evidence.json
+contract_smoke_evidence_sha256: 28dc7a602a8664805c2a28a9141ec5fc274ff1b649002a296d17621b1c4b24a2
+physical_gpu: 1
+cuda_visible_devices: "1"
+logical_device: cuda:0
+gpu_pilot_execution_approved: true
+final_seed_execution_approved: false
+pruning_specificity_execution_approved: false
+automatic_postprocessing_approved: false
+automatic_next_phase_approved: false
+paper_exact_reproduction_approved: false

@@ -271,20 +271,26 @@ def test_neural_model_implemented_is_recorded():
     assert gate["full_v4_cache_strictly_validated"] is True
     assert gate["tiny_cpu_integration_complete"] is True
     assert gate["implementation_complete"] is False
+    assert gate["zinc_pilot_v1_approval_invalidated"] is True
+    assert gate["zinc_pilot_v1_approval_usable"] is False
+    assert gate["zinc_pilot_v2_production_path_complete"] is True
     assert gate["prediction_head_implemented"] is True
     assert gate["training_runner_implemented"] is True
     assert gate["cpu_training_smoke_complete"] is True
-    assert gate["zinc_three_seed_pilot_approved"] is True
-    assert gate["zinc_three_seed_pilot_complete"] is False
+    assert gate["production_contract_smoke_complete"] is True
+    assert gate["zinc_three_seed_pilot_v2_approved"] is True
+    assert gate["zinc_three_seed_pilot_v2_complete"] is False
     assert gate["gpu_execution_approved"] is True
     assert gate["gpu_pilot_execution_approved"] is True
     assert gate["final_seed_execution_approved"] is False
     assert gate["pruning_specificity_execution_approved"] is False
+    assert gate["automatic_postprocessing_approved"] is False
     assert gate["automatic_next_phase_approved"] is False
     assert gate["neural_training_approved"] is False
+    assert gate["general_neural_training_approved"] is False
     assert gate["paper_exact_reproduction_approved"] is False
-    assert gate["zinc_pilot_protocol_path"] == "configs/csgnn_zinc_pilot_protocol_v1.yaml"
-    assert gate["zinc_pilot_approval_path"] == "configs/csgnn_zinc_pilot_approval_v1.yaml"
+    assert gate["zinc_pilot_v2_protocol_path"] == "configs/csgnn_zinc_pilot_protocol_v2.yaml"
+    assert gate["zinc_pilot_v2_approval_path"] == "configs/csgnn_zinc_pilot_approval_v2.yaml"
     assert gate["selected_zinc_K"] == 4
     assert gate["selected_zinc_R"] == 6
     assert gate["accepted_zinc_cache_acceptance_path"] == "configs/csgnn_zinc_v4_cache_acceptance_v2.yaml"
@@ -356,6 +362,9 @@ def test_historical_pilot_files_remain_unchanged():
 
 def test_zinc_pilot_approval_records_d11g_identity():
     gate = _gate()
-    assert gate["zinc_pilot_implementation_commit"] == "5f2f307c31c029fc72c5c7d1df63af2f5b460527"
-    assert gate["zinc_pilot_implementation_tree"] == "5cf06a2a52e562bb8a87c27ef8448d15beaa7a5f"
+    assert gate["zinc_pilot_v1_approval_invalidated"] is True
+    assert gate["zinc_pilot_v2_implementation_commit"] == "ba76b5ba4ed066cb70d875e1470797c42f13284c"
+    assert gate["zinc_pilot_v2_implementation_tree"] == "594abcea60588aa2aae29c31d18b8d74b9d4a8f9"
+    assert gate["zinc_pilot_v2_cpu_smoke_evidence_sha256"] == "a63b5d569335d198121bafedea6dab4d2d7914020d2e138fbef19db17704ce07"
+    assert gate["zinc_pilot_v2_contract_smoke_evidence_sha256"] == "28dc7a602a8664805c2a28a9141ec5fc274ff1b649002a296d17621b1c4b24a2"
     assert gate["implementation_complete"] is False

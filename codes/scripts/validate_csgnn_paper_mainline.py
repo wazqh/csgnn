@@ -56,10 +56,15 @@ def main(argv: list[str] | None = None) -> int:
             "tiny_cpu_integration_complete": False,
             "prediction_head_implemented": False,
             "training_runner_implemented": False,
+            "zinc_pilot_v1_approval_invalidated": False,
+            "zinc_pilot_v1_approval_usable": False,
+            "zinc_pilot_v2_production_path_complete": False,
             "cpu_training_smoke_complete": False,
-            "zinc_three_seed_pilot_approved": False,
-            "zinc_three_seed_pilot_complete": False,
+            "production_contract_smoke_complete": False,
+            "zinc_three_seed_pilot_v2_approved": False,
+            "zinc_three_seed_pilot_v2_complete": False,
             "neural_training_approved": False,
+            "general_neural_training_approved": False,
             "error": str(exc),
         }
         text = json.dumps(failure, indent=2, sort_keys=True)
