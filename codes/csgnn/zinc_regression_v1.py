@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
 import torch
 from torch import nn
 
-from .neural_batch_v4 import CSGNNBatchV4, CSGNNGraphInputV4, collate_csgnn_graph_inputs_v4
-from .neural_csgnn_v1 import CSGNNCoreV1, build_csgnn_core_v1
+from .neural_batch_v4 import CSGNNBatchV4, CSGNNGraphInputV4, collate_csgnn_graph_inputs_v4, csgnn_batch_device_v4, move_csgnn_batch_v4
+from .neural_csgnn_v1 import CSGNNCoreV1, RUNTIME_BACKEND_IDENTITY_V2, build_csgnn_core_v1
 from .zinc_neural_adapter_v2 import ZINCEdgeCategoricalEncoderV2, ZINCNodeCategoricalEncoderV2
 
 
@@ -30,28 +30,21 @@ class ZINCRegressionOutputV1:
 
 
 def _replace_batch_hidden(batch: CSGNNBatchV4, node_hidden: torch.Tensor, edge_hidden: torch.Tensor) -> CSGNNBatchV4:
-    return CSGNNBatchV4(
-        node_hidden=node_hidden,
-        original_edge_index=batch.original_edge_index.to(node_hidden.device),
-        original_edge_hidden=edge_hidden,
-        graph_batch=batch.graph_batch.to(node_hidden.device),
-        num_graphs=batch.num_graphs,
-        node_ptr=batch.node_ptr.to(node_hidden.device),
-        original_directed_edge_ptr=batch.original_directed_edge_ptr.to(node_hidden.device),
-        hop_edge_index_by_level={level: value.to(node_hidden.device) for level, value in batch.hop_edge_index_by_level.items()},
-        cycle_nodes_flat=batch.cycle_nodes_flat.to(node_hidden.device),
-        cycle_node_ptr=batch.cycle_node_ptr.to(node_hidden.device),
-        cycle_lengths=batch.cycle_lengths.to(node_hidden.device),
-        cycle_incidence_index=batch.cycle_incidence_index.to(node_hidden.device),
-        cycle_edge_undirected_ids=batch.cycle_edge_undirected_ids.to(node_hidden.device),
-        undirected_edge_pairs=batch.undirected_edge_pairs.to(node_hidden.device),
-        undirected_edge_original_directed_ptr=batch.undirected_edge_original_directed_ptr.to(node_hidden.device),
-        undirected_edge_original_directed_indices=batch.undirected_edge_original_directed_indices.to(node_hidden.device),
-        graph_cycle_ptr=batch.graph_cycle_ptr.to(node_hidden.device),
-        graph_undirected_edge_ptr=batch.graph_undirected_edge_ptr.to(node_hidden.device),
-        source_graph_digests=batch.source_graph_digests,
-        semantic_spec_sha256_by_graph=batch.semantic_spec_sha256_by_graph,
-        preprocessing_id_by_graph=batch.preprocessing_id_by_graph,
+    if csgnn_batch_device_v4(batch) != node_hidden.device or edge_hidden.device != node_hidden.device:
+        raise ValueError("mixed-device encoded inputs and runtime batch")
+    return replace(batch, node_hidden=node_hidden, original_edge_hidden=edge_hidden)
+
+
+def move_zinc_regression_batch_v1(batch: ZINCRegressionBatchV1, device: torch.device | str) -> ZINCRegressionBatchV1:
+    """The single, explicit device-transfer boundary for a complete runtime batch."""
+    return replace(
+        batch,
+        node_categorical=batch.node_categorical.to(device),
+        edge_categorical=batch.edge_categorical.to(device),
+        node_ptr=batch.node_ptr.to(device),
+        directed_edge_ptr=batch.directed_edge_ptr.to(device),
+        csgnn_batch=move_csgnn_batch_v4(batch.csgnn_batch, device),
+        targets=batch.targets.to(device),
     )
 
 
@@ -94,13 +87,18 @@ class ZINCCSGNNRegressorV1(nn.Module):
             "prediction_head": [int(hidden_dim), int(hidden_dim), 1],
             "lstm": False,
             "shared_prediction_head": True,
+            "runtime_backend_identity": dict(RUNTIME_BACKEND_IDENTITY_V2),
         }
 
-    def forward(self, batch: ZINCRegressionBatchV1, *, return_diagnostics: bool = True) -> ZINCRegressionOutputV1:
-        node_hidden = self.node_encoder(batch.node_categorical.to(next(self.parameters()).device))
-        edge_hidden = self.edge_encoder(batch.edge_categorical.to(next(self.parameters()).device))
+    def forward(self, batch: ZINCRegressionBatchV1, *, return_diagnostics: bool | None = None, diagnostic_level: str = "none") -> ZINCRegressionOutputV1:
+        device = next(self.parameters()).device
+        tensor_devices = {batch.node_categorical.device, batch.edge_categorical.device, batch.node_ptr.device, batch.directed_edge_ptr.device, batch.targets.device, csgnn_batch_device_v4(batch.csgnn_batch)}
+        if tensor_devices != {device}:
+            raise ValueError("move the complete ZINC runtime batch once before forward")
+        node_hidden = self.node_encoder(batch.node_categorical)
+        edge_hidden = self.edge_encoder(batch.edge_categorical)
         csgnn_batch = _replace_batch_hidden(batch.csgnn_batch, node_hidden, edge_hidden)
-        core_out = self.core(csgnn_batch, return_diagnostics=return_diagnostics)
+        core_out = self.core(csgnn_batch, return_diagnostics=return_diagnostics, diagnostic_level=diagnostic_level)
         prediction = self.regression_head(core_out.graph_embeddings).reshape(-1)
         if prediction.shape != (int(batch.targets.numel()),):
             raise ValueError("prediction shape must be [B]")

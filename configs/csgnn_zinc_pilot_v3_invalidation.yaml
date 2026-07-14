@@ -1,0 +1,17 @@
+invalidation_schema_version: 1
+invalidated_protocol: configs/csgnn_zinc_pilot_protocol_v3.yaml
+invalidated_approval: configs/csgnn_zinc_pilot_approval_v3.yaml
+implementation_commit: 6875cdb01c91a6a86ddb4d8fc2f25a0e3d068358
+approval_commit: 2a17234e4a1f99349c38c38c5a826713e728a097
+performance_audit_path: results/csgnn/zinc_pilot_v3/performance_audit/cycle_performance_audit.json
+performance_audit_sha256: dbe28ba6d128e0e86a365140d68188d05286f54123ee9b33b5fbd189535b6d6d
+driver_return_code: 130
+invalidation_status: superseded_due_to_catastrophic_cycle_runtime
+cycle_equations_semantically_valid: true
+runtime_performance_contract_valid: false
+source_guard_complete: false
+gpu_execution_authorized: false
+resume_authorized: false
+completed_base_path_runs_final_usable: false
+partial_cycle_run_reusable: false
+runtime_observations: diagnostic_only

@@ -1,0 +1,10 @@
+approval_schema_version: 1
+approval_status: not_approved_before_implementation_commit
+benchmark_tool: codes/scripts/benchmark_csgnn_cycle_runtime_v2.py
+runtime_backend: vectorized_cycle_segment_v2
+cuda_benchmark_approved: false
+gpu_execution_approved: false
+pilot_execution_approved: false
+cuda_equivalence_complete: false
+cuda_performance_gate_complete: false
+future_pilot_v4_approved: false

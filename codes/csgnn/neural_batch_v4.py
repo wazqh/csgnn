@@ -47,6 +47,13 @@ class CSGNNBatchV4:
     undirected_edge_pairs: torch.Tensor
     undirected_edge_original_directed_ptr: torch.Tensor
     undirected_edge_original_directed_indices: torch.Tensor
+    undirected_original_segment_ids: torch.Tensor
+    undirected_mapping_multiplicity: torch.Tensor
+    cycle_node_segment_ids: torch.Tensor
+    cycle_edge_segment_ids: torch.Tensor
+    cycle_incidence_node_ids: torch.Tensor
+    cycle_incidence_cycle_ids: torch.Tensor
+    cycle_support_mask: torch.Tensor
     graph_cycle_ptr: torch.Tensor
     graph_undirected_edge_ptr: torch.Tensor
     source_graph_digests: tuple[str, ...]
@@ -207,6 +214,7 @@ def collate_csgnn_graph_inputs_v4(
         for graph in graphs
     ]
     device = validated[0].node_hidden.device
+    _require(device.type == "cpu", "runtime segment indexes must be constructed during CPU collation")
     dtype = validated[0].node_hidden.dtype
     for graph in validated:
         _require(graph.node_hidden.device == device, "all graph tensors must share device")
@@ -320,18 +328,36 @@ def collate_csgnn_graph_inputs_v4(
         undirected_edge_pairs=torch.cat(undirected_pair_chunks, dim=1) if undirected_pair_chunks else torch.empty((2, 0), dtype=torch.long, device=device),
         undirected_edge_original_directed_ptr=torch.tensor(undirected_mapping_ptr, dtype=torch.long, device=device),
         undirected_edge_original_directed_indices=torch.cat(directed_index_chunks, dim=0) if directed_index_chunks else torch.empty((0,), dtype=torch.long, device=device),
+        undirected_original_segment_ids=torch.repeat_interleave(
+            torch.arange(undirected_offset, dtype=torch.long, device=device),
+            torch.diff(torch.tensor(undirected_mapping_ptr, dtype=torch.long, device=device)),
+        ),
+        undirected_mapping_multiplicity=torch.diff(torch.tensor(undirected_mapping_ptr, dtype=torch.long, device=device)),
+        cycle_node_segment_ids=torch.repeat_interleave(
+            torch.arange(cycle_offset, dtype=torch.long, device=device),
+            torch.diff(torch.tensor(cycle_node_ptr, dtype=torch.long, device=device)),
+        ),
+        cycle_edge_segment_ids=torch.repeat_interleave(
+            torch.arange(cycle_offset, dtype=torch.long, device=device),
+            torch.diff(torch.tensor(cycle_node_ptr, dtype=torch.long, device=device)),
+        ),
+        cycle_incidence_node_ids=(torch.cat(incidence_chunks, dim=1)[0] if incidence_chunks else torch.empty((0,), dtype=torch.long, device=device)),
+        cycle_incidence_cycle_ids=(torch.cat(incidence_chunks, dim=1)[1] if incidence_chunks else torch.empty((0,), dtype=torch.long, device=device)),
+        cycle_support_mask=torch.zeros((node_offset, 1), dtype=torch.bool, device=device),
         graph_cycle_ptr=torch.tensor(graph_cycle_ptr, dtype=torch.long, device=device),
         graph_undirected_edge_ptr=torch.tensor(graph_undirected_ptr, dtype=torch.long, device=device),
         source_graph_digests=tuple(source_digests),
         semantic_spec_sha256_by_graph=tuple(semantic_digests),
         preprocessing_id_by_graph=tuple(preprocessing_ids),
     )
+    if batch.cycle_incidence_node_ids.numel():
+        batch.cycle_support_mask[batch.cycle_incidence_node_ids] = True
     validate_csgnn_batch_v4(batch, hidden_dim=hidden_dim, K=K, R=R)
     return batch
 
 
 def validate_csgnn_batch_v4(batch: CSGNNBatchV4, *, hidden_dim: int, K: int, R: int) -> CSGNNBatchV4:
-    del R
+    _require(batch.node_hidden.device.type == "cpu", "full runtime batch validation is CPU-only")
     _require(batch.node_hidden.dim() == 2 and batch.node_hidden.size(1) == int(hidden_dim), "batch node_hidden dimension mismatch")
     _validate_edge_index(batch.original_edge_index, int(batch.node_hidden.size(0)), "batch original_edge_index")
     _require(batch.original_edge_hidden.dim() == 2 and batch.original_edge_hidden.size(1) == int(hidden_dim), "batch edge_hidden dimension mismatch")
@@ -356,7 +382,43 @@ def validate_csgnn_batch_v4(batch: CSGNNBatchV4, *, hidden_dim: int, K: int, R: 
         _require(int(batch.cycle_edge_undirected_ids.max().item()) < int(batch.undirected_edge_pairs.size(1)), "cycle edge id out of range")
     if batch.undirected_edge_original_directed_indices.numel():
         _require(int(batch.undirected_edge_original_directed_indices.max().item()) < int(batch.original_edge_index.size(1)), "directed index out of range")
+    num_undirected = int(batch.undirected_edge_pairs.size(1))
+    num_cycles = int(batch.cycle_lengths.numel())
+    _require(batch.undirected_original_segment_ids.shape == batch.undirected_edge_original_directed_indices.shape, "undirected segment shape mismatch")
+    _require(batch.undirected_mapping_multiplicity.shape == (num_undirected,), "undirected multiplicity shape mismatch")
+    _require(bool(torch.all(batch.undirected_mapping_multiplicity > 0)), "empty undirected mapping")
+    expected_multiplicity = torch.diff(batch.undirected_edge_original_directed_ptr)
+    _require(torch.equal(batch.undirected_mapping_multiplicity, expected_multiplicity), "undirected multiplicity mismatch")
+    expected_segments = torch.repeat_interleave(torch.arange(num_undirected), expected_multiplicity)
+    _require(torch.equal(batch.undirected_original_segment_ids, expected_segments), "undirected segment IDs mismatch")
+    _require(batch.cycle_node_segment_ids.shape == batch.cycle_nodes_flat.shape, "cycle node segment shape mismatch")
+    _require(batch.cycle_edge_segment_ids.shape == batch.cycle_edge_undirected_ids.shape, "cycle edge segment shape mismatch")
+    expected_cycle_segments = torch.repeat_interleave(torch.arange(num_cycles), torch.diff(batch.cycle_node_ptr))
+    _require(torch.equal(batch.cycle_node_segment_ids, expected_cycle_segments), "cycle node segment IDs mismatch")
+    _require(torch.equal(batch.cycle_edge_segment_ids, expected_cycle_segments), "cycle edge segment IDs mismatch")
+    _require(torch.equal(batch.cycle_incidence_node_ids, batch.cycle_incidence_index[0]), "cycle incidence node IDs mismatch")
+    _require(torch.equal(batch.cycle_incidence_cycle_ids, batch.cycle_incidence_index[1]), "cycle incidence cycle IDs mismatch")
+    _require(batch.cycle_support_mask.dtype == torch.bool and batch.cycle_support_mask.shape == (batch.node_hidden.size(0), 1), "cycle support mask mismatch")
+    expected_support = torch.zeros_like(batch.cycle_support_mask)
+    if batch.cycle_incidence_node_ids.numel():
+        expected_support[batch.cycle_incidence_node_ids] = True
+    _require(torch.equal(batch.cycle_support_mask, expected_support), "cycle support mask values mismatch")
+    if batch.cycle_lengths.numel():
+        _require(int(batch.cycle_lengths.min().item()) >= 3 and int(batch.cycle_lengths.max().item()) <= int(R), "cycle length outside model range")
     return batch
+
+
+def csgnn_batch_device_v4(batch: CSGNNBatchV4) -> torch.device:
+    devices: set[torch.device] = set()
+    for field in batch.__dataclass_fields__:
+        value = getattr(batch, field)
+        if isinstance(value, torch.Tensor):
+            devices.add(value.device)
+        elif isinstance(value, dict):
+            devices.update(item.device for item in value.values() if isinstance(item, torch.Tensor))
+    if len(devices) != 1:
+        raise NeuralBatchValidationError("mixed-device runtime batch")
+    return next(iter(devices))
 
 
 def _graph_id_for_index(ptr: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
@@ -387,4 +449,6 @@ def move_csgnn_batch_v4(batch: CSGNNBatchV4, device: torch.device | str) -> CSGN
             kwargs[field] = {key: item.to(device) if isinstance(item, torch.Tensor) else item for key, item in value.items()}
         else:
             kwargs[field] = value
-    return CSGNNBatchV4(**kwargs)
+    moved = CSGNNBatchV4(**kwargs)
+    csgnn_batch_device_v4(moved)
+    return moved

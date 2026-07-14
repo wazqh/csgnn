@@ -481,16 +481,25 @@ implementation_gates:
   blocked_decision_states_complete: true
   cpu_training_smoke_v3_complete: true
   production_contract_smoke_v3_complete: true
-  zinc_pilot_v3_approved: true
+  zinc_pilot_v3_approved: false
+  zinc_pilot_v3_approval_invalidated: true
+  zinc_pilot_v3_approval_usable: false
+  zinc_pilot_v3_execution_approved: false
   zinc_pilot_v3_complete: false
+  zinc_cycle_runtime_vectorized: false
+  zinc_cycle_runtime_cpu_equivalence_complete: false
+  zinc_cycle_runtime_cuda_equivalence_complete: false
+  zinc_cycle_runtime_performance_gate_complete: false
+  zinc_pilot_v4_approved: false
+  zinc_pilot_v4_complete: false
   prediction_head_implemented: true
   training_runner_implemented: true
   cpu_training_smoke_complete: true
   production_contract_smoke_complete: true
   zinc_three_seed_pilot_v2_approved: false
   zinc_three_seed_pilot_v2_complete: false
-  gpu_execution_approved: true
-  gpu_pilot_execution_approved: true
+  gpu_execution_approved: false
+  gpu_pilot_execution_approved: false
   final_seed_execution_approved: false
   pruning_specificity_execution_approved: false
   automatic_postprocessing_approved: false

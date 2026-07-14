@@ -280,8 +280,8 @@ def test_neural_model_implemented_is_recorded():
     assert gate["production_contract_smoke_complete"] is True
     assert gate["zinc_three_seed_pilot_v2_approved"] is False
     assert gate["zinc_three_seed_pilot_v2_complete"] is False
-    assert gate["gpu_execution_approved"] is True
-    assert gate["gpu_pilot_execution_approved"] is True
+    assert gate["gpu_execution_approved"] is False
+    assert gate["gpu_pilot_execution_approved"] is False
     assert gate["final_seed_execution_approved"] is False
     assert gate["pruning_specificity_execution_approved"] is False
     assert gate["automatic_postprocessing_approved"] is False
@@ -384,6 +384,15 @@ def test_zinc_pilot_approval_records_d11g_identity():
     assert gate["blocked_decision_states_complete"] is True
     assert gate["cpu_training_smoke_v3_complete"] is True
     assert gate["production_contract_smoke_v3_complete"] is True
-    assert gate["zinc_pilot_v3_approved"] is True
+    assert gate["zinc_pilot_v3_approved"] is False
+    assert gate["zinc_pilot_v3_approval_invalidated"] is True
+    assert gate["zinc_pilot_v3_approval_usable"] is False
+    assert gate["zinc_pilot_v3_execution_approved"] is False
     assert gate["zinc_pilot_v3_complete"] is False
+    assert gate["zinc_cycle_runtime_vectorized"] is False
+    assert gate["zinc_cycle_runtime_cpu_equivalence_complete"] is False
+    assert gate["zinc_cycle_runtime_cuda_equivalence_complete"] is False
+    assert gate["zinc_cycle_runtime_performance_gate_complete"] is False
+    assert gate["zinc_pilot_v4_approved"] is False
+    assert gate["zinc_pilot_v4_complete"] is False
     assert gate["zinc_pilot_v3_approval_sha256"] == "1dbe798ad0a573c0afff3b9d74e99fa168cd7e69b0b06d5a222b2d0ffbea7f3e"

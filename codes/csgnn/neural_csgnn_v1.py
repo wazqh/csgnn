@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import torch
 from torch import nn
 
-from .neural_batch_v4 import CSGNNBatchV4, validate_csgnn_batch_v4
+from .neural_batch_v4 import CSGNNBatchV4, csgnn_batch_device_v4, validate_csgnn_batch_v4
 from .neural_identity_v1 import (
     CSGNNNeuralArchitectureSpecV1,
     make_neural_architecture_spec_v1,
@@ -22,6 +22,18 @@ MAINLINE_VARIANTS = (
     "full_csgnn_geodesic_cc",
     "parameter_matched_base_gine",
 )
+
+LEGACY_CYCLE_REFERENCE_BACKEND = "legacy_cycle_reference_v1"
+VECTORIZED_CYCLE_RUNTIME_BACKEND = "vectorized_cycle_segment_v2"
+RUNTIME_BACKEND_IDENTITY_V2 = {
+    "undirected_edge_aggregation_backend": VECTORIZED_CYCLE_RUNTIME_BACKEND,
+    "cycle_node_reduction_backend": VECTORIZED_CYCLE_RUNTIME_BACKEND,
+    "cycle_edge_reduction_backend": VECTORIZED_CYCLE_RUNTIME_BACKEND,
+    "cycle_incidence_reduction_backend": VECTORIZED_CYCLE_RUNTIME_BACKEND,
+    "validation_boundary": "cpu_collation_once_debug_forward_optional",
+    "device_transfer_boundary": "complete_runtime_batch_once_before_forward",
+    "diagnostic_policy": "none_ordinary_full_first_train_summary_predeclared_epoch",
+}
 
 
 def _mlp(widths: tuple[int, ...], dropout: float = 0.0) -> nn.Sequential:
@@ -39,14 +51,14 @@ def _index_add_sum(values: torch.Tensor, index: torch.Tensor, dim_size: int) -> 
     out = values.new_zeros((int(dim_size), values.size(-1)))
     if values.numel() == 0:
         return out
-    out.index_add_(0, index.long().to(values.device), values)
+    out.index_add_(0, index, values)
     return out
 
 
 def _support_mask(index: torch.Tensor, dim_size: int, *, like: torch.Tensor) -> torch.Tensor:
     mask = like.new_zeros((int(dim_size), 1))
     if index.numel():
-        mask[index.long().to(like.device)] = 1.0
+        mask[index] = 1.0
     return mask
 
 
@@ -67,9 +79,9 @@ class GINEBaseBlockV1(nn.Module):
             raise ValueError("original_edge_hidden must have shape [E,H]")
         if original_edge_hidden.size(0) != original_edge_index.size(1):
             raise ValueError("original edge hidden count must match original_edge_index")
-        src, dst = original_edge_index.long().to(h.device)
+        src, dst = original_edge_index
         self.last_original_edges_consumed_count = int(original_edge_index.size(1))
-        messages = torch.relu(h[src] + original_edge_hidden.to(device=h.device, dtype=h.dtype)) if src.numel() else h.new_zeros((0, h.size(1)))
+        messages = torch.relu(h[src] + original_edge_hidden) if src.numel() else h.new_zeros((0, h.size(1)))
         aggregated = _index_add_sum(messages, dst, h.size(0))
         edge_state = self.gine_mlp(aggregated)
         edge_state = self.dropout(edge_state)
@@ -105,14 +117,14 @@ class GeodesicHopAdapterV1(nn.Module):
                 raise ValueError(f"missing hop level {level}")
             if level == 1:
                 raise ValueError("hop 1 branch is forbidden")
-            edges = hop_edge_index_by_level[level].long().to(h.device)
+            edges = hop_edge_index_by_level[level]
             if edges.dim() != 2 or edges.size(0) != 2:
                 raise ValueError(f"hop level {level} must have shape [2,E]")
             raw = _index_add_sum(h[edges[0]] if edges.numel() else h.new_zeros((0, h.size(1))), edges[1] if edges.numel() else edges.new_zeros((0,)), h.size(0))
             projected = self.projections[str(level)](raw)
             normalized = self.norms[str(level)](projected)
             mask = _support_mask(edges[1], h.size(0), like=h) if edges.numel() else h.new_zeros((h.size(0), 1))
-            delta = mask * self.gates[str(level)].to(device=h.device, dtype=h.dtype) * normalized
+            delta = mask * self.gates[str(level)] * normalized
             self.last_delta_by_level[level] = delta
             self.last_support_by_level[level] = mask
             out = out + delta
@@ -126,7 +138,7 @@ class GeodesicHopAdapterV1(nn.Module):
         for level in self.hop_levels:
             projected = self.projections[str(level)](h)
             normalized = self.norms[str(level)](projected)
-            delta = mask * self.gates[str(level)].to(device=h.device, dtype=h.dtype) * normalized
+            delta = mask * self.gates[str(level)] * normalized
             self.last_delta_by_level[level] = delta
             self.last_support_by_level[level] = mask
             out = out + delta
@@ -156,23 +168,12 @@ class CycleWitnessAdapterV1(nn.Module):
 
     def undirected_edge_hidden(self, batch: CSGNNBatchV4) -> torch.Tensor:
         num_edges = int(batch.undirected_edge_pairs.size(1))
-        ptr = batch.undirected_edge_original_directed_ptr.long().to(batch.original_edge_hidden.device)
-        indices = batch.undirected_edge_original_directed_indices.long().to(batch.original_edge_hidden.device)
-        if ptr.numel() != num_edges + 1:
-            raise ValueError("undirected edge mapping pointer mismatch")
         hidden = batch.original_edge_hidden
+        mapped = hidden.index_select(0, batch.undirected_edge_original_directed_indices)
         out = hidden.new_zeros((num_edges, hidden.size(1)))
-        multiplicity = torch.empty((num_edges,), dtype=torch.long, device=hidden.device)
-        for edge_id in range(num_edges):
-            left = int(ptr[edge_id].item())
-            right = int(ptr[edge_id + 1].item())
-            if right <= left:
-                raise ValueError("empty undirected-to-directed edge mapping")
-            mapped = indices[left:right]
-            if mapped.numel() == 0 or int(mapped.min().item()) < 0 or int(mapped.max().item()) >= int(hidden.size(0)):
-                raise ValueError("invalid original directed edge mapping")
-            out[edge_id] = hidden[mapped].mean(dim=0)
-            multiplicity[edge_id] = int(mapped.numel())
+        out.index_add_(0, batch.undirected_original_segment_ids, mapped)
+        multiplicity = batch.undirected_mapping_multiplicity
+        out = out / multiplicity.unsqueeze(-1)
         self.last_undirected_edge_hidden = out
         self.last_mapping_multiplicity = multiplicity
         return out
@@ -181,7 +182,7 @@ class CycleWitnessAdapterV1(nn.Module):
         lengths = ptr[1:] - ptr[:-1]
         return torch.repeat_interleave(torch.arange(lengths.numel(), device=ptr.device, dtype=torch.long), lengths)
 
-    def forward(self, h: torch.Tensor, batch: CSGNNBatchV4) -> torch.Tensor:
+    def forward(self, h: torch.Tensor, batch: CSGNNBatchV4, undirected_hidden: torch.Tensor) -> torch.Tensor:
         num_cycles = int(batch.cycle_lengths.numel())
         if num_cycles == 0:
             self.last_cycle_tokens = h.new_zeros((0, h.size(1)))
@@ -190,35 +191,28 @@ class CycleWitnessAdapterV1(nn.Module):
             self.last_undirected_edge_hidden = h.new_zeros((int(batch.undirected_edge_pairs.size(1)), h.size(1)))
             self.last_mapping_multiplicity = torch.empty((int(batch.undirected_edge_pairs.size(1)),), dtype=torch.long, device=h.device)
             return self.last_delta
-        if batch.cycle_lengths.min().item() < self.length_min or batch.cycle_lengths.max().item() > self.length_max:
-            raise ValueError("cycle length outside model range")
-        cycle_ids = self._cycle_ids_from_ptr(batch.cycle_node_ptr.to(h.device))
-        if int(cycle_ids.numel()) != int(batch.cycle_nodes_flat.numel()):
-            raise ValueError("cycle pointer mismatch")
-        node_terms = self.node_projection(h[batch.cycle_nodes_flat.long().to(h.device)])
-        node_sum = _index_add_sum(node_terms, cycle_ids, num_cycles)
-        undirected_hidden = self.undirected_edge_hidden(batch).to(device=h.device, dtype=h.dtype)
-        edge_ids = batch.cycle_edge_undirected_ids.long().to(h.device)
-        if edge_ids.numel() != cycle_ids.numel():
-            raise ValueError("cycle edge reference count mismatch")
-        edge_terms = self.edge_projection(undirected_hidden[edge_ids])
-        edge_sum = _index_add_sum(edge_terms, cycle_ids, num_cycles)
-        length_index = batch.cycle_lengths.long().to(h.device) - self.length_min
+        node_terms = self.node_projection(h.index_select(0, batch.cycle_nodes_flat))
+        node_sum = _index_add_sum(node_terms, batch.cycle_node_segment_ids, num_cycles)
+        edge_terms = self.edge_projection(undirected_hidden).index_select(0, batch.cycle_edge_undirected_ids)
+        edge_sum = _index_add_sum(edge_terms, batch.cycle_edge_segment_ids, num_cycles)
+        length_index = batch.cycle_lengths - self.length_min
         length_state = self.length_embedding(length_index)
         token = self.token_mlp(torch.cat((node_sum, edge_sum, length_state), dim=1))
-        incidence = batch.cycle_incidence_index.long().to(h.device)
-        if incidence.numel() == 0:
+        if batch.cycle_incidence_cycle_ids.numel() == 0:
             raw = h.new_zeros(h.shape)
             support = h.new_zeros((h.size(0), 1))
         else:
-            raw = _index_add_sum(token[incidence[1]], incidence[0], h.size(0))
-            support = _support_mask(incidence[0], h.size(0), like=h)
+            incident_tokens = token.index_select(0, batch.cycle_incidence_cycle_ids)
+            raw = _index_add_sum(incident_tokens, batch.cycle_incidence_node_ids, h.size(0))
+            support = batch.cycle_support_mask
         projected = self.incidence_mlp(raw)
         normalized = self.norm(projected)
-        delta = support * self.gate.to(device=h.device, dtype=h.dtype) * normalized
+        delta = support * self.gate * normalized
         self.last_cycle_tokens = token
         self.last_delta = delta
         self.last_support_mask = support
+        self.last_undirected_edge_hidden = undirected_hidden
+        self.last_mapping_multiplicity = batch.undirected_mapping_multiplicity
         return delta
 
     def forward_local_surrogate(self, h: torch.Tensor) -> torch.Tensor:
@@ -228,13 +222,55 @@ class CycleWitnessAdapterV1(nn.Module):
         token = self.token_mlp(torch.cat((node_sum, edge_sum, length_state), dim=1))
         projected = self.incidence_mlp(token)
         normalized = self.norm(projected)
-        delta = self.gate.to(device=h.device, dtype=h.dtype) * normalized
+        delta = self.gate * normalized
         self.last_cycle_tokens = token
         self.last_delta = delta
         self.last_support_mask = h.new_ones((h.size(0), 1))
         self.last_undirected_edge_hidden = h.new_zeros((0, h.size(1)))
         self.last_mapping_multiplicity = torch.empty((0,), dtype=torch.long, device=h.device)
         return delta
+
+
+def legacy_cycle_reference_v1(adapter: CycleWitnessAdapterV1, h: torch.Tensor, batch: CSGNNBatchV4) -> dict[str, torch.Tensor]:
+    """CPU test-only reproduction of the pre-vectorization cycle equations."""
+    if h.device.type != "cpu":
+        raise ValueError("legacy cycle reference is CPU test-only")
+    num_undirected = int(batch.undirected_edge_pairs.size(1))
+    undirected = h.new_zeros((num_undirected, h.size(1)))
+    multiplicity = torch.empty((num_undirected,), dtype=torch.long)
+    for edge_id in range(num_undirected):
+        left = int(batch.undirected_edge_original_directed_ptr[edge_id])
+        right = int(batch.undirected_edge_original_directed_ptr[edge_id + 1])
+        mapped = batch.undirected_edge_original_directed_indices[left:right]
+        undirected[edge_id] = batch.original_edge_hidden[mapped].mean(dim=0)
+        multiplicity[edge_id] = right - left
+    num_cycles = int(batch.cycle_lengths.numel())
+    cycle_ids = adapter._cycle_ids_from_ptr(batch.cycle_node_ptr)
+    node_sum = _index_add_sum(adapter.node_projection(h[batch.cycle_nodes_flat]), cycle_ids, num_cycles)
+    edge_sum = _index_add_sum(adapter.edge_projection(undirected[batch.cycle_edge_undirected_ids]), cycle_ids, num_cycles)
+    length_state = adapter.length_embedding(batch.cycle_lengths - adapter.length_min)
+    token = adapter.token_mlp(torch.cat((node_sum, edge_sum, length_state), dim=1))
+    raw = _index_add_sum(token[batch.cycle_incidence_cycle_ids], batch.cycle_incidence_node_ids, h.size(0))
+    support = batch.cycle_support_mask
+    delta = support * adapter.gate * adapter.norm(adapter.incidence_mlp(raw))
+    return {"undirected_hidden": undirected, "mapping_multiplicity": multiplicity, "cycle_node_sum": node_sum, "cycle_edge_sum": edge_sum, "cycle_tokens": token, "raw_cycle_message": raw, "support_mask": support, "cycle_delta": delta}
+
+
+def vectorized_cycle_segment_v2(adapter: CycleWitnessAdapterV1, h: torch.Tensor, batch: CSGNNBatchV4, undirected_hidden: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
+    """Expose vectorized intermediates for equivalence tests and bounded benchmarks."""
+    undirected = adapter.undirected_edge_hidden(batch) if undirected_hidden is None else undirected_hidden
+    num_cycles = int(batch.cycle_lengths.numel())
+    node_values = adapter.node_projection(h).index_select(0, batch.cycle_nodes_flat)
+    node_sum = _index_add_sum(node_values, batch.cycle_node_segment_ids, num_cycles)
+    edge_values = adapter.edge_projection(undirected).index_select(0, batch.cycle_edge_undirected_ids)
+    edge_sum = _index_add_sum(edge_values, batch.cycle_edge_segment_ids, num_cycles)
+    length_state = adapter.length_embedding(batch.cycle_lengths - adapter.length_min)
+    token = adapter.token_mlp(torch.cat((node_sum, edge_sum, length_state), dim=1))
+    incident = token.index_select(0, batch.cycle_incidence_cycle_ids)
+    raw = _index_add_sum(incident, batch.cycle_incidence_node_ids, h.size(0))
+    support = batch.cycle_support_mask
+    delta = support * adapter.gate * adapter.norm(adapter.incidence_mlp(raw))
+    return {"undirected_hidden": undirected, "mapping_multiplicity": batch.undirected_mapping_multiplicity, "cycle_node_sum": node_sum, "cycle_edge_sum": edge_sum, "cycle_tokens": token, "raw_cycle_message": raw, "support_mask": support, "cycle_delta": delta}
 
 
 class CapacityMatchedLocalAdapterV1(nn.Module):
@@ -258,7 +294,7 @@ class CSGNNLayerV1(nn.Module):
         self.last_path_delta: torch.Tensor | None = None
         self.last_cycle_delta: torch.Tensor | None = None
 
-    def forward(self, h: torch.Tensor, batch: CSGNNBatchV4) -> torch.Tensor:
+    def forward(self, h: torch.Tensor, batch: CSGNNBatchV4, undirected_hidden: torch.Tensor | None = None) -> torch.Tensor:
         base_next = self.base(h, batch.original_edge_index, batch.original_edge_hidden)
         path_delta = h.new_zeros(h.shape)
         cycle_delta = h.new_zeros(h.shape)
@@ -268,7 +304,9 @@ class CSGNNLayerV1(nn.Module):
             if self.path_adapter is not None:
                 path_delta = self.path_adapter(h, batch.hop_edge_index_by_level)
             if self.cycle_adapter is not None:
-                cycle_delta = self.cycle_adapter(h, batch)
+                if undirected_hidden is None:
+                    raise ValueError("cached undirected hidden is required")
+                cycle_delta = self.cycle_adapter(h, batch, undirected_hidden)
         self.last_path_delta = path_delta
         self.last_cycle_delta = cycle_delta
         return base_next + path_delta + cycle_delta
@@ -315,19 +353,37 @@ class CSGNNCoreV1(nn.Module):
             if any(pid != expected.preprocessing_id() for pid in batch.preprocessing_id_by_graph):
                 raise ValueError("preprocessing ID mismatch")
 
-    def forward(self, batch: CSGNNBatchV4, *, return_diagnostics: bool = True) -> CSGNNCoreOutputV1:
-        self._validate_batch_for_forward(batch)
+    def forward(self, batch: CSGNNBatchV4, *, return_diagnostics: bool | None = True, diagnostic_level: str = "none", debug_validate: bool = False) -> CSGNNCoreOutputV1:
+        if return_diagnostics is not None:
+            diagnostic_level = "full" if return_diagnostics else "none"
+        if diagnostic_level not in {"none", "summary", "full"}:
+            raise ValueError("diagnostic_level must be none, summary, or full")
+        device = csgnn_batch_device_v4(batch)
+        if device != next(self.parameters()).device:
+            raise ValueError("mixed-device model and runtime batch")
+        if debug_validate:
+            if device.type != "cpu":
+                raise ValueError("debug full validation is CPU-only")
+            self._validate_batch_for_forward(batch)
+        runtime_batch = batch
+        if diagnostic_level == "full" and not torch.equal(batch.cycle_incidence_index[0], batch.cycle_incidence_node_ids):
+            support = torch.zeros_like(batch.cycle_support_mask)
+            if batch.cycle_incidence_index.numel():
+                support[batch.cycle_incidence_index[0]] = True
+            runtime_batch = replace(batch, cycle_incidence_node_ids=batch.cycle_incidence_index[0], cycle_incidence_cycle_ids=batch.cycle_incidence_index[1], cycle_support_mask=support)
         h0 = batch.node_hidden
         h = h0
         path_deltas: list[torch.Tensor] = []
         cycle_deltas: list[torch.Tensor] = []
+        cycle_layers = [layer for layer in self.layers if layer.cycle_adapter is not None]
+        undirected_hidden = cycle_layers[0].cycle_adapter.undirected_edge_hidden(runtime_batch) if cycle_layers else None
         for layer in self.layers:
-            h = layer(h, batch)
+            h = layer(h, runtime_batch, undirected_hidden)
             path_deltas.append(layer.last_path_delta if layer.last_path_delta is not None else h0.new_zeros(h0.shape))
             cycle_deltas.append(layer.last_cycle_delta if layer.last_cycle_delta is not None else h0.new_zeros(h0.shape))
         graph_embeddings = global_pool(h, batch.graph_batch, batch.num_graphs, mode=self.spec.readout)
         diagnostics: dict[str, Any] = {}
-        if return_diagnostics:
+        if diagnostic_level != "none":
             path_delta = torch.stack(path_deltas).sum(dim=0) if path_deltas else h0.new_zeros(h0.shape)
             cycle_delta = torch.stack(cycle_deltas).sum(dim=0) if cycle_deltas else h0.new_zeros(h0.shape)
             path_support: dict[int, torch.Tensor] = {}
@@ -346,10 +402,6 @@ class CSGNNCoreV1(nn.Module):
                     cycle_support = cycle_adapter.last_support_mask if cycle_adapter.last_support_mask is not None else cycle_support
                     edge_multiplicity = cycle_adapter.last_mapping_multiplicity if cycle_adapter.last_mapping_multiplicity is not None else edge_multiplicity
             diagnostics = {
-                "path_delta": path_delta,
-                "cycle_delta": cycle_delta,
-                "path_support_mask_by_level": path_support,
-                "cycle_support_mask": cycle_support,
                 "path_delta_norm_by_level": path_norm,
                 "cycle_delta_norm": float(cycle_delta.norm().detach().cpu().item()),
                 "num_cycle_tokens": int(batch.cycle_lengths.numel()),
@@ -360,16 +412,20 @@ class CSGNNCoreV1(nn.Module):
                 "variant": self.spec.variant,
                 "architecture_identity_hash": self.architecture_identity_hash,
                 "structural_semantic_spec_sha256": tuple(batch.semantic_spec_sha256_by_graph),
+                "diagnostic_level": diagnostic_level,
+                "runtime_backend_identity": dict(RUNTIME_BACKEND_IDENTITY_V2),
             }
+            if diagnostic_level == "full":
+                diagnostics.update({"path_delta": path_delta, "cycle_delta": cycle_delta, "path_support_mask_by_level": path_support, "cycle_support_mask": cycle_support})
         return CSGNNCoreOutputV1(node_embeddings=h, graph_embeddings=graph_embeddings, diagnostics=diagnostics)
 
 
 def global_pool(h: torch.Tensor, graph_batch: torch.Tensor, num_graphs: int, *, mode: str = "sum") -> torch.Tensor:
     out = h.new_zeros((int(num_graphs), h.size(1)))
-    out.index_add_(0, graph_batch.long().to(h.device), h)
+    out.index_add_(0, graph_batch, h)
     if mode == "mean":
         counts = h.new_zeros((int(num_graphs), 1))
-        counts.index_add_(0, graph_batch.long().to(h.device), h.new_ones((h.size(0), 1)))
+        counts.index_add_(0, graph_batch, h.new_ones((h.size(0), 1)))
         out = out / counts.clamp_min(1.0)
     elif mode != "sum":
         raise ValueError("readout must be sum or mean")
