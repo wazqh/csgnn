@@ -29,19 +29,26 @@ from csgnn.zinc_structural_cache_v4 import default_zinc_v4_cache_root, load_zinc
 from csgnn.zinc_task_adapter_v1 import load_zinc_task_target_v1  # noqa: E402
 from csgnn.zinc_training_contracts_v3 import (  # noqa: E402
     ADAPTER_IDENTITY_SHA256, EXPECTED_CACHE_ROOT_DIGEST, EXPECTED_COLLECTION_INTEGRITY,
+    EXPANSION_ABLATION_VARIANTS, EXPANSION_CHECKPOINT_ROOT, EXPANSION_LOG_ROOT,
+    EXPANSION_MODE_SCOPE, EXPANSION_PROTOCOL_RELATIVE_PATH, EXPANSION_RESULT_ROOT,
+    EXPANSION_RUN_MATRIX,
     FEATURE_SCHEMA_SHA256, MODEL_PROFILE, PILOT_SEEDS, PILOT_VARIANTS, PRESENTATION_ALIASES,
     PROTOCOL_VERSION, RECOVERY_CHECKPOINT_ROOT, RECOVERY_LOG_ROOT, RECOVERY_MODE_SCOPE,
     RECOVERY_PROTOCOL_NAME, RECOVERY_PROTOCOL_RELATIVE_PATH, RECOVERY_RESULT_ROOT,
     RECOVERY_RUNTIME_BACKEND, RECOVERY_SEEDS, RECOVERY_VARIANTS, STRUCTURAL_SEMANTIC_SHA256,
     TRAINING_PROFILE, atomic_csv_write_v3,
     atomic_json_write_v3, atomic_torch_save_v3, canonical_run_identity_v3,
+    canonical_zinc_scientific_recovery_expansion_identity_v1,
     canonical_zinc_scientific_recovery_identity_v1, capture_rng_state_v3,
     checkpoint_payload_v3, classify_existing_run_v3, completion_identity_sha256_v3,
     comparison_invariant_sha256_v3, file_sha256_v3, git_value_v3,
     load_zinc_pilot_protocol_v3, restore_rng_state_v3, sha256_payload,
     tracked_worktree_clean_v3, train_order_for_epoch_v3, train_order_sha256_v3,
     validate_checkpoint_v3, validate_run_completion_v3,
-    validate_zinc_pilot_protocol_v3, validate_zinc_scientific_recovery_protocol_v1,
+    validate_validation_completion_v1, validation_completion_identity_sha256_v1,
+    validate_zinc_pilot_protocol_v3,
+    validate_zinc_scientific_recovery_expansion_protocol_v1,
+    validate_zinc_scientific_recovery_protocol_v1,
     verify_cache_digest_unchanged_v3,
 )
 
@@ -49,9 +56,13 @@ PRODUCTION_RESULT_ROOT = REPO_ROOT / "results/zinc/pilot_v3_k4_r6"
 PRODUCTION_CHECKPOINT_ROOT = REPO_ROOT / "checkpoints/zinc/pilot_v3_k4_r6"
 PRODUCTION_LOG_ROOT = REPO_ROOT / "logs/zinc/pilot_v3_k4_r6"
 RECOVERY_PROTOCOL_PATH = REPO_ROOT / RECOVERY_PROTOCOL_RELATIVE_PATH
+EXPANSION_PROTOCOL_PATH = REPO_ROOT / EXPANSION_PROTOCOL_RELATIVE_PATH
 SCIENTIFIC_RECOVERY_RESULT_ROOT = REPO_ROOT / RECOVERY_RESULT_ROOT
 SCIENTIFIC_RECOVERY_CHECKPOINT_ROOT = REPO_ROOT / RECOVERY_CHECKPOINT_ROOT
 SCIENTIFIC_RECOVERY_LOG_ROOT = REPO_ROOT / RECOVERY_LOG_ROOT
+SCIENTIFIC_EXPANSION_RESULT_ROOT = REPO_ROOT / EXPANSION_RESULT_ROOT
+SCIENTIFIC_EXPANSION_CHECKPOINT_ROOT = REPO_ROOT / EXPANSION_CHECKPOINT_ROOT
+SCIENTIFIC_EXPANSION_LOG_ROOT = REPO_ROOT / EXPANSION_LOG_ROOT
 
 
 class IndexedDataset(Dataset):
@@ -238,10 +249,12 @@ def _write_inventory(run_dir: Path, checkpoint_dir: Path) -> dict[str, Any]:
     payload = {"inventory_schema_version": 3, "files": files, "file_count": len(files)}; atomic_json_write_v3(run_dir / "run_file_inventory.json", payload); return payload
 
 
-def run_production_lifecycle_v3(*, identity: Mapping[str, Any], model: torch.nn.Module, optimizer: torch.optim.Optimizer, initialization_manifest: Mapping[str, Any], data: LifecycleDataV3, run_dir: Path, checkpoint_dir: Path, log_dir: Path, device: torch.device, max_epochs: int, patience: int, batch_size: int, resume: bool = False, stop_after_epoch: int | None = None, approved_as_pilot_observation: bool = False) -> dict[str, Any]:
+def run_production_lifecycle_v3(*, identity: Mapping[str, Any], model: torch.nn.Module, optimizer: torch.optim.Optimizer, initialization_manifest: Mapping[str, Any], data: LifecycleDataV3, run_dir: Path, checkpoint_dir: Path, log_dir: Path, device: torch.device, max_epochs: int, patience: int, batch_size: int, resume: bool = False, stop_after_epoch: int | None = None, approved_as_pilot_observation: bool = False, validation_only_completion: bool = False) -> dict[str, Any]:
     """The single lifecycle used by production training, strict resume, and contract smoke."""
     state = classify_existing_run_v3(run_dir, checkpoint_dir, log_dir, identity)
+    if validation_only_completion and state["state"] == "valid_validation_completed": return {"status": "validation_completed_read_only_reuse", "validation": state["validation"], "test_inference_rerun": False}
     if state["state"] == "valid_completed": return {"status": "completed_read_only_reuse", "validation": state["validation"], "test_inference_rerun": False}
+    if validation_only_completion and data.test_factory is not None: raise RuntimeError("validation-only lifecycle forbids test factory")
     if resume and state["state"] != "resumable_incomplete": raise RuntimeError(f"resume rejected existing state {state['state']}")
     if not resume and state["state"] != "absent": raise RuntimeError(f"plain train rejected existing state {state['state']}")
     lock = _acquire_lock(run_dir)
@@ -283,6 +296,21 @@ def run_production_lifecycle_v3(*, identity: Mapping[str, Any], model: torch.nn.
             atomic_csv_write_v3(run_dir / "epoch_history.csv", rows, list(rows[0]))
             if stop_after_epoch == epoch: return {"status": "interrupted", "next_epoch": epoch + 1, "semantic_history": _semantic_history(rows)}
             if stale >= patience: termination_reason = "early_stopping"; break
+        if data.test_factory is None and validation_only_completion:
+            best_payload = validate_checkpoint_v3(checkpoint_dir / "best.pt", identity, required_scope=identity["mode_scope"])
+            model.load_state_dict(best_payload["model_state"])
+            best_sha = file_sha256_v3(checkpoint_dir / "best.pt")
+            atomic_json_write_v3(run_dir / "best_checkpoint_manifest.json", {"schema_version": 3, "run_identity_sha256": identity["run_identity_sha256"], "protocol_sha256": identity.get("protocol_sha256"), "checkpoint_identity_sha256": best_payload.get("checkpoint_identity_sha256"), "checkpoint_dir": str(checkpoint_dir), "best_checkpoint_sha256": best_sha, "best_epoch": best_epoch, "best_validation_mae": best})
+            atomic_json_write_v3(run_dir / "validation_freeze.json", {"validation_freeze_schema_version": 1, "run_identity_sha256": identity["run_identity_sha256"], "training_terminated_normally": True, "termination_reason": termination_reason, "best_checkpoint_sha256": best_sha, "best_epoch": best_epoch, "best_validation_mae": best, "validation_selection_frozen": True, "test_data_accessed": False, "test_evaluation_count": 0, "test_once_deferred_until_manual_confirmation": True, "cache_digest_unchanged": verify_cache_digest_unchanged_v3() == EXPECTED_CACHE_ROOT_DIGEST})
+            atomic_json_write_v3(run_dir / "cost_report.json", {"cost_schema_version": 3, "training_wall_time_sec": time.perf_counter() - started, "structure_preload_time_sec": data.structure_preload_time_sec, "structure_preload_peak_rss_kb": data.structure_preload_peak_rss_kb, "train_structure_preload_count": data.train_structure_preload_count, "validation_structure_preload_count": data.validation_structure_preload_count, "peak_cpu_rss_kb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, "peak_gpu_memory_bytes_or_null": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None})
+            _write_inventory(run_dir, checkpoint_dir)
+            completion = {"validation_completion_schema_version": 1, "status": "ok", "scope": identity["mode_scope"], "validation_only": True, "test_data_accessed": False, "test_evaluation_count": 0, "test_once_deferred_until_manual_confirmation": True, "run_identity_sha256": identity["run_identity_sha256"], "variant": identity["variant"], "seed": identity["seed"], "best_epoch": best_epoch, "best_validation_mae": best, "validation_mae": best, "epoch_history_row_count": len(rows), "cache_digest_unchanged": True, "activity_evidence_valid": all(row["parameter_activity_status"] == "active" for row in rows), "no_nonfinite_events": True, "protocol_path": identity["protocol_path"], "protocol_sha256": identity["protocol_sha256"], "runtime_backend": identity["runtime_backend"], "implementation_commit": identity["implementation_commit"], "implementation_tree": identity["implementation_tree"], "checkpoint_identity_sha256": best_payload["checkpoint_identity_sha256"]}
+            completion["validation_completion_identity_sha256"] = validation_completion_identity_sha256_v1(completion)
+            time.sleep(0.002)
+            atomic_json_write_v3(run_dir / "validation_completion.json", completion)
+            validation = validate_validation_completion_v1(run_dir, identity, checkpoint_dir=checkpoint_dir)
+            if not validation["valid"]: raise RuntimeError("validation_contract_violation:" + ",".join(validation["failure_types"]))
+            return {**completion, "completion_validation": validation, "semantic_history": _semantic_history(rows), "model_state_digest": _state_digest(model.state_dict()), "optimizer_state_digest": _optimizer_digest(optimizer), "best_checkpoint_sha256": best_sha, "best_checkpoint_semantic_digest": _checkpoint_semantic_digest(best_payload), "test_probe": dict(data.test_access_probe)}
         if data.test_factory is None:
             return {"status": "smoke_ok", "best_epoch": best_epoch, "best_validation_mae": best, "test_evaluation_count": 0, "train_structure_preload_count": data.train_structure_preload_count, "validation_structure_preload_count": data.validation_structure_preload_count, "train_order_sha256_by_epoch": order_hashes, "parameter_activity_status": rows[-1]["parameter_activity_status"], "gradient_clipping_applied": rows[-1]["gradient_clipping_applied"]}
         best_payload = validate_checkpoint_v3(checkpoint_dir / "best.pt", identity, required_scope=identity["mode_scope"]); model.load_state_dict(best_payload["model_state"]); best_sha = file_sha256_v3(checkpoint_dir / "best.pt")
@@ -333,33 +361,80 @@ def _is_recovery_protocol(path: Path) -> bool:
     return path.resolve() == RECOVERY_PROTOCOL_PATH.resolve()
 
 
+def _is_expansion_protocol(path: Path) -> bool:
+    return path.resolve() == EXPANSION_PROTOCOL_PATH.resolve()
+
+
 def _protocol_context(args: argparse.Namespace) -> dict[str, Any]:
     protocol = load_zinc_pilot_protocol_v3(args.protocol)
+    if _is_expansion_protocol(args.protocol):
+        validate_zinc_scientific_recovery_expansion_protocol_v1(protocol)
+        return {
+            "recovery": True,
+            "expansion": True,
+            "protocol": protocol,
+            "protocol_sha256": file_sha256_v3(args.protocol),
+        }
     if _is_recovery_protocol(args.protocol):
         validate_zinc_scientific_recovery_protocol_v1(protocol)
-        return {"recovery": True, "protocol": protocol, "protocol_sha256": file_sha256_v3(args.protocol)}
+        return {
+            "recovery": True,
+            "expansion": False,
+            "protocol": protocol,
+            "protocol_sha256": file_sha256_v3(args.protocol),
+        }
     validate_zinc_pilot_protocol_v3(protocol)
-    return {"recovery": False, "protocol": protocol, "protocol_sha256": file_sha256_v3(args.protocol)}
+    return {
+        "recovery": False,
+        "expansion": False,
+        "protocol": protocol,
+        "protocol_sha256": file_sha256_v3(args.protocol),
+    }
 
 
-def _validate_recovery_args(args: argparse.Namespace, *, require_gpu_mapping: bool) -> None:
+def _validate_recovery_args(
+    args: argparse.Namespace,
+    *,
+    require_gpu_mapping: bool,
+    expansion: bool = False,
+) -> None:
     if args.approval is not None: raise PermissionError("scientific recovery does not accept pilot approval identity")
-    if args.variant not in RECOVERY_VARIANTS: raise ValueError("variant outside scientific recovery matrix")
-    if args.seed not in RECOVERY_SEEDS: raise ValueError("seed outside scientific recovery matrix")
+    if expansion:
+        if (args.variant, args.seed) not in EXPANSION_RUN_MATRIX:
+            raise ValueError("variant/seed outside scientific recovery expansion matrix")
+    else:
+        if args.variant not in RECOVERY_VARIANTS: raise ValueError("variant outside scientific recovery matrix")
+        if args.seed not in RECOVERY_SEEDS: raise ValueError("seed outside scientific recovery matrix")
     if require_gpu_mapping and (args.device != "cuda:0" or os.environ.get("CUDA_VISIBLE_DEVICES") != "0"):
         raise RuntimeError("scientific recovery requires physical GPU0 mapped to logical cuda:0")
-    if args.result_root.resolve() != SCIENTIFIC_RECOVERY_RESULT_ROOT.resolve() or args.checkpoint_root.resolve() != SCIENTIFIC_RECOVERY_CHECKPOINT_ROOT.resolve() or args.log_root.resolve() != SCIENTIFIC_RECOVERY_LOG_ROOT.resolve():
+    expected_roots = (
+        (SCIENTIFIC_EXPANSION_RESULT_ROOT, SCIENTIFIC_EXPANSION_CHECKPOINT_ROOT, SCIENTIFIC_EXPANSION_LOG_ROOT)
+        if expansion
+        else (SCIENTIFIC_RECOVERY_RESULT_ROOT, SCIENTIFIC_RECOVERY_CHECKPOINT_ROOT, SCIENTIFIC_RECOVERY_LOG_ROOT)
+    )
+    if (args.result_root.resolve(), args.checkpoint_root.resolve(), args.log_root.resolve()) != tuple(
+        root.resolve() for root in expected_roots
+    ):
         raise RuntimeError("wrong scientific recovery output roots")
 
 
-def _identity(args: argparse.Namespace, scope: str, approval: Mapping[str, Any] | None = None, *, recovery: bool = False) -> dict[str, Any]:
+def _identity(
+    args: argparse.Namespace,
+    scope: str,
+    approval: Mapping[str, Any] | None = None,
+    *,
+    recovery: bool = False,
+    expansion: bool = False,
+) -> dict[str, Any]:
+    if expansion:
+        return canonical_zinc_scientific_recovery_expansion_identity_v1(args.protocol, args.variant, args.seed)
     if recovery:
         return canonical_zinc_scientific_recovery_identity_v1(args.protocol, args.variant, args.seed)
     return canonical_run_identity_v3(args.variant, args.seed, scope, implementation_commit=approval.get("implementation_commit") if approval else None, implementation_tree=approval.get("implementation_tree") if approval else None)
 def _run_dirs(args: argparse.Namespace) -> tuple[Path, Path, Path]: return Path(args.result_root) / args.variant / f"seed_{args.seed}", Path(args.checkpoint_root) / args.variant / f"seed_{args.seed}", Path(args.log_root) / args.variant / f"seed_{args.seed}"
 
 
-def describe() -> dict[str, Any]: return {"protocol_version": PROTOCOL_VERSION, "modes": ["--describe", "--preflight", "--cpu-smoke", "--contract-smoke", "--train", "--resume", "--verify-run"], "variants": list(PILOT_VARIANTS), "seeds": list(PILOT_SEEDS), "production_lifecycle_function": "run_production_lifecycle_v3", "cuda_invoked": False}
+def describe() -> dict[str, Any]: return {"protocol_version": PROTOCOL_VERSION, "modes": ["--describe", "--preflight", "--cpu-smoke", "--contract-smoke", "--train", "--train-validation-only", "--resume", "--verify-run", "--verify-validation"], "variants": list(PILOT_VARIANTS), "seeds": list(PILOT_SEEDS), "production_lifecycle_function": "run_production_lifecycle_v3", "cuda_invoked": False}
 
 
 def preflight(args: argparse.Namespace) -> dict[str, Any]:
@@ -411,44 +486,102 @@ def contract_smoke(args: argparse.Namespace) -> dict[str, Any]:
     evidence = {"contract_smoke_schema_version": 3, "scope": "behavioral_shared_production_lifecycle_nonpilot", "approved_as_pilot_observation": False, "implementation_commit": git_value_v3("rev-parse", "HEAD"), "implementation_tree": git_value_v3("rev-parse", "HEAD^{tree}"), "implementation_worktree_clean": tracked_worktree_clean_v3(), "production_lifecycle_function": "run_production_lifecycle_v3", "dataloader_batches_observed": len(uninterrupted["semantic_history"]) > 0, "optimizer_updates_observed": uninterrupted["optimizer_state_digest"] is not None, "completion_candidate_preceded_test": uninterrupted["test_probe"]["test_inference_invocation_count"] == 1, "test_access_count_before_freeze": uninterrupted["test_access_count_before_freeze"], "test_inference_invocation_count": uninterrupted["test_evaluation_count"], "completion_validator_result": uninterrupted["completion_validation"]["status"], "completed_read_only_reuse_status": reused["status"], "completed_reuse_files_unchanged": reuse_before == reuse_after, "forced_second_test_guard_result": "rejected" if forced_second_rejected else "not_rejected", "orphan_test_guard_state": orphan_state["state"], "resume_started_at_next_epoch": interrupted["next_epoch"] == 2, "interrupted_resumed_semantic_equivalence": equivalence, "rng_roundtrip_equal": expected_rng == actual_rng, "malformed_completion_validation_status": malformed_report["status"], "malformed_completion_failure_types": malformed_report["failure_types"], "postprocess_decisions_observed": decisions, "cuda_invoked": False, "real_pilot_executed": False}; atomic_json_write_v3(root / "contract_smoke_evidence.json", evidence); return evidence
 
 
-def train(args: argparse.Namespace, *, resume: bool) -> dict[str, Any]:
+def train(args: argparse.Namespace, *, resume: bool, validation_only: bool = False) -> dict[str, Any]:
     context = _protocol_context(args)
+    if context["expansion"] and not validation_only:
+        raise RuntimeError("expansion protocol permits only --train-validation-only")
+    if validation_only and resume:
+        raise RuntimeError("validation-only expansion does not permit automatic or runner resume")
     if context["recovery"]:
-        _validate_recovery_args(args, require_gpu_mapping=True); approval = None
+        _validate_recovery_args(args, require_gpu_mapping=True, expansion=context["expansion"]); approval = None
     else:
+        if validation_only: raise RuntimeError("validation-only training requires the exact expansion protocol")
+        if args.seed not in PILOT_SEEDS: raise ValueError("seed outside pilot matrix")
         approval = _approval(args, required=True)
         if args.device != "cuda:0" or os.environ.get("CUDA_VISIBLE_DEVICES") != "1": raise RuntimeError("production requires physical GPU1 mapped to logical cuda:0")
     if not tracked_worktree_clean_v3(): raise RuntimeError("dirty production source")
     if not context["recovery"] and (args.result_root.resolve() != PRODUCTION_RESULT_ROOT.resolve() or args.checkpoint_root.resolve() != PRODUCTION_CHECKPOINT_ROOT.resolve() or args.log_root.resolve() != PRODUCTION_LOG_ROOT.resolve()): raise RuntimeError("wrong production output roots")
-    identity = _identity(args, "production", approval, recovery=context["recovery"]); run_dir, ckpt, log = _run_dirs(args); state = classify_existing_run_v3(run_dir, ckpt, log, identity)
+    identity = _identity(args, "production", approval, recovery=context["recovery"], expansion=context["expansion"]); run_dir, ckpt, log = _run_dirs(args); state = classify_existing_run_v3(run_dir, ckpt, log, identity)
+    if context["expansion"] and state["state"] == "valid_validation_completed":
+        return {"status": "validation_completed_read_only_reuse", "validation": state["validation"], "test_inference_rerun": False}
     if not context["recovery"] and state["state"] == "valid_completed": return {"status": "completed_read_only_reuse", "validation": state["validation"], "test_inference_rerun": False}
     if (resume and state["state"] != "resumable_incomplete") or (not resume and state["state"] != "absent"): raise RuntimeError(f"existing-run guard rejected {state['state']}")
-    verify_cache_digest_unchanged_v3(); data = prepare_real_data_v3(train_indices=range(10000), validation_indices=range(1000), include_test_factory=True); variants = RECOVERY_VARIANTS if context["recovery"] else PILOT_VARIANTS; models, init = build_paired_models_v3(_schema(), args.seed, variants=variants); model = models[args.variant]; optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
-    return run_production_lifecycle_v3(identity=identity, model=model, optimizer=optimizer, initialization_manifest=init, data=data, run_dir=run_dir, checkpoint_dir=ckpt, log_dir=log, device=torch.device("cuda:0"), max_epochs=300, patience=50, batch_size=128, resume=resume, approved_as_pilot_observation=not context["recovery"])
+    verify_cache_digest_unchanged_v3()
+    data = prepare_real_data_v3(
+        train_indices=range(10000),
+        validation_indices=range(1000),
+        include_test_factory=not validation_only,
+    )
+    if context["expansion"]:
+        variants = RECOVERY_VARIANTS if args.variant in RECOVERY_VARIANTS else EXPANSION_ABLATION_VARIANTS
+    else:
+        variants = RECOVERY_VARIANTS if context["recovery"] else PILOT_VARIANTS
+    models, init = build_paired_models_v3(_schema(), args.seed, variants=variants)
+    model = models[args.variant]
+    optimizer = torch.optim.Adam(model.parameters(), lr=TRAINING_PROFILE["learning_rate"], weight_decay=TRAINING_PROFILE["weight_decay"])
+    return run_production_lifecycle_v3(
+        identity=identity,
+        model=model,
+        optimizer=optimizer,
+        initialization_manifest=init,
+        data=data,
+        run_dir=run_dir,
+        checkpoint_dir=ckpt,
+        log_dir=log,
+        device=torch.device("cuda:0"),
+        max_epochs=TRAINING_PROFILE["max_epochs"],
+        patience=TRAINING_PROFILE["patience"],
+        batch_size=TRAINING_PROFILE["batch_size"],
+        resume=resume,
+        approved_as_pilot_observation=not context["recovery"],
+        validation_only_completion=validation_only,
+    )
 
 
 def verify_run(args: argparse.Namespace) -> dict[str, Any]:
     context = _protocol_context(args)
+    if context["expansion"]: raise RuntimeError("expansion validation requires --verify-validation")
     if context["recovery"]:
         _validate_recovery_args(args, require_gpu_mapping=False); approval = None
     else:
+        if args.seed not in PILOT_SEEDS: raise ValueError("seed outside pilot matrix")
         approval = _approval(args, required=True)
     identity = _identity(args, "production", approval, recovery=context["recovery"]); run_dir, ckpt, _ = _run_dirs(args); report = validate_run_completion_v3(run_dir, identity, checkpoint_dir=ckpt); return {"verify_run_passed": report["valid"], "read_only": True, "test_inference_rerun": False, **report}
+
+
+def verify_validation_run(args: argparse.Namespace) -> dict[str, Any]:
+    context = _protocol_context(args)
+    if not context["expansion"]:
+        raise RuntimeError("--verify-validation requires the exact expansion protocol")
+    _validate_recovery_args(args, require_gpu_mapping=False, expansion=True)
+    identity = _identity(args, "production", recovery=True, expansion=True)
+    run_dir, ckpt, _ = _run_dirs(args)
+    report = validate_validation_completion_v1(run_dir, identity, checkpoint_dir=ckpt)
+    if not report["valid"]:
+        raise RuntimeError("validation verification failed: " + ",".join(report["failure_types"]))
+    return {
+        "verify_validation_passed": report["valid"],
+        "read_only": True,
+        "test_files_read": False,
+        "test_metrics_used": False,
+        **report,
+    }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Reliable ZINC pilot production lifecycle v3")
     modes = parser.add_mutually_exclusive_group(required=True)
-    for mode in ("describe", "preflight", "cpu-smoke", "contract-smoke", "train", "resume", "verify", "verify-run"): modes.add_argument("--" + mode, action="store_true")
-    parser.add_argument("--protocol", type=Path, default=REPO_ROOT / "configs/csgnn_zinc_pilot_protocol_v3.yaml"); parser.add_argument("--approval", type=Path); parser.add_argument("--variant", choices=PILOT_VARIANTS, default="base_gine"); parser.add_argument("--seed", type=int, choices=PILOT_SEEDS, default=0); parser.add_argument("--device", required=True); parser.add_argument("--result-root", type=Path, default=PRODUCTION_RESULT_ROOT); parser.add_argument("--checkpoint-root", type=Path, default=PRODUCTION_CHECKPOINT_ROOT); parser.add_argument("--log-root", type=Path, default=PRODUCTION_LOG_ROOT); parser.add_argument("--json", action="store_true"); args, unknown = parser.parse_known_args()
+    for mode in ("describe", "preflight", "cpu-smoke", "contract-smoke", "train", "train-validation-only", "resume", "verify", "verify-run", "verify-validation"): modes.add_argument("--" + mode, action="store_true")
+    parser.add_argument("--protocol", type=Path, default=REPO_ROOT / "configs/csgnn_zinc_pilot_protocol_v3.yaml"); parser.add_argument("--approval", type=Path); parser.add_argument("--variant", choices=PILOT_VARIANTS, default="base_gine"); parser.add_argument("--seed", type=int, default=0); parser.add_argument("--device", required=True); parser.add_argument("--result-root", type=Path, default=PRODUCTION_RESULT_ROOT); parser.add_argument("--checkpoint-root", type=Path, default=PRODUCTION_CHECKPOINT_ROOT); parser.add_argument("--log-root", type=Path, default=PRODUCTION_LOG_ROOT); parser.add_argument("--json", action="store_true"); args, unknown = parser.parse_known_args()
     if unknown: raise SystemExit("scientific/training CLI overrides are forbidden: " + " ".join(unknown))
     try:
         if args.describe: report = describe()
         elif args.preflight: report = preflight(args)
         elif args.cpu_smoke: report = cpu_smoke(args)
         elif args.contract_smoke: report = contract_smoke(args)
+        elif args.verify_validation: report = verify_validation_run(args)
         elif args.verify or args.verify_run: report = verify_run(args)
-        else: report = train(args, resume=args.resume)
+        else: report = train(args, resume=args.resume, validation_only=args.train_validation_only)
     except Exception as exc: print(json.dumps({"status": "failed", "error": str(exc), "cuda_invoked": False if args.device == "cpu" else None}, indent=2, sort_keys=True)); return 1
     print(json.dumps(report, indent=2, sort_keys=True)); return 0
 

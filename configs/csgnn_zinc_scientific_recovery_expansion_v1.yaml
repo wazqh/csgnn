@@ -1,0 +1,132 @@
+protocol_schema:
+  name: csgnn_zinc_scientific_recovery_expansion_v1
+  version: 1
+  phase: ZINC-SCIENTIFIC-RECOVERY-EXPANSION
+  dataset: ZINC-12K
+protocol_name: csgnn_zinc_scientific_recovery_expansion_v1
+protocol_version: csgnn_zinc_scientific_recovery_expansion_v1
+runtime_backend: vectorized_cycle_segment_v2
+source_lineage:
+  scientific_recovery_protocol_path: configs/csgnn_zinc_scientific_recovery_v1.yaml
+  scientific_recovery_protocol_sha256: 363e95dc2264e2dd4844b7c374fec2f032ebfd6bc6ad9de594e887304caf64b6
+  accepted_primary_decision_path: results/zinc/scientific_recovery_v1_k4_r6/primary_validation_decision.json
+  accepted_primary_decision_sha256: 3a62f91c6524cc86a4e8fda7b21d5c05925e18829defa378f959f2d72590f956
+  preparation_parent_commit: e48a4f71df3969231ad4cea73f27a1f031742047
+  paper_statistical_policy_path: configs/csgnn_paper_mainline_v1.yaml
+accepted_dataset:
+  dataset_id: ZINC-12K
+  dataset_source_digest: 0e82a286a8b30212a8e6ae76c762e041cc17e7c5cc4132d9132793f8145a300f
+  split_counts: {train: 10000, validation: 1000, test: 1000}
+accepted_structure_cache:
+  selected_K: 4
+  selected_R: 6
+  structural_semantic_sha256: c1c6f25961fdc7059e13b31a2616b6fe282e064a493a500f7e369880063e6bb4
+  collection_cache_identity_sha256: e5c920beed0717e4157ca702fe5419728ecf02a94ae06fdb6e92b3214cd3fdd1
+  cache_collection_integrity_sha256: f4621e37ac119e22c65ec31f22ee5a09b58c55d905a2a1ce78f55f55b01b859f
+  cache_root_content_digest: d0147d285a458653dbd1c044096c8c168d8383357655cc8e63f07b1f8c4b0f47
+  artifact_count: 12000
+  feature_schema_sha256: a98c5456f9b89aa488e930949ada79f248eeb317441b1de6d255f0b80404a4db
+  adapter_identity_sha256: a6a608b8f9d3b43fbaab362096c3b20a20989bc51cea8b30586a22501a296c33
+model_contract:
+  hidden_dim: 64
+  num_layers: 4
+  K: 4
+  R: 6
+  dropout: 0.0
+  readout: sum
+  path_gate_init: 0.1
+  cycle_gate_init: 0.1
+  prediction_head: [64, 64, 1]
+  prediction_head_activation: GELU
+variant_contract:
+  variants: [hop_gine_geodesic, full_csgnn_geodesic_cc, base_gine, cc_witness_gine]
+training_contract:
+  optimizer: Adam
+  learning_rate: 0.001
+  weight_decay: 0.0
+  loss: L1
+  batch_size: 128
+  max_epochs: 300
+  patience: 50
+  min_delta: 0.0
+  gradient_clip_norm: 5.0
+  scheduler: none
+  dtype: float32
+  AMP: false
+  target_normalization: none
+  num_workers: 0
+  pin_memory: false
+production_training_path_required: true
+deterministic_dataloader_required: true
+structure_preload_once_required: true
+resume_state_restoration_required: true
+completed_run_reuse_guard_required: true
+test_data_firewall_required: true
+best_checkpoint_selection_required: true
+test_once_required: true
+test_result_identity_required: true
+completion_full_validation_required: true
+blocked_decision_states_required: true
+contract_smoke_behavioral_required: true
+validator_behavioral_evidence_required: true
+run_completion_written_last: true
+expansion_contract:
+  primary_variants: [hop_gine_geodesic, full_csgnn_geodesic_cc]
+  primary_seeds: [3, 4, 5, 6, 7, 8, 9]
+  ablation_variants: [base_gine, cc_witness_gine]
+  ablation_seeds: [0, 1, 2]
+  run_count: 20
+  run_order:
+    - [hop_gine_geodesic, 3]
+    - [full_csgnn_geodesic_cc, 3]
+    - [hop_gine_geodesic, 4]
+    - [full_csgnn_geodesic_cc, 4]
+    - [hop_gine_geodesic, 5]
+    - [full_csgnn_geodesic_cc, 5]
+    - [hop_gine_geodesic, 6]
+    - [full_csgnn_geodesic_cc, 6]
+    - [hop_gine_geodesic, 7]
+    - [full_csgnn_geodesic_cc, 7]
+    - [hop_gine_geodesic, 8]
+    - [full_csgnn_geodesic_cc, 8]
+    - [hop_gine_geodesic, 9]
+    - [full_csgnn_geodesic_cc, 9]
+    - [base_gine, 0]
+    - [cc_witness_gine, 0]
+    - [base_gine, 1]
+    - [cc_witness_gine, 1]
+    - [base_gine, 2]
+    - [cc_witness_gine, 2]
+validation_stage_contract:
+  validation_only: true
+  test_loader_forbidden: true
+  test_once_deferred_until_manual_confirmation: true
+  validation_completion_written_last: true
+  automatic_retry: false
+  automatic_resume: false
+statistical_contract:
+  delta_definition: full_csgnn_geodesic_cc_minus_hop_gine_geodesic_validation_mae
+  standard_deviation: sample
+  confidence_interval_method: paired_bootstrap_percentile
+  confidence_level: 0.95
+  bootstrap_resamples: 100000
+  bootstrap_seed: 20260717
+  paired_test: exact_two_sided_sign_flip_permutation
+  paired_test_alpha: 0.05
+  effect_size: paired_cohen_dz
+  test_metrics_forbidden: true
+result_contract:
+  production_result_root: results/zinc/scientific_recovery_v1_k4_r6
+  production_checkpoint_root: checkpoints/zinc/scientific_recovery_v1_k4_r6
+  production_log_root: logs/zinc/scientific_recovery_v1_k4_r6
+  summary_path: results/zinc/scientific_recovery_v1_k4_r6/ten_seed_validation_summary.json
+execution_contract:
+  old_pilot_approval_required: false
+  physical_gpu_index: 0
+  logical_device: cuda:0
+  foreground_single_process_sequential: true
+  detached_tmux_wrapper_allowed: true
+  automatic_retry: false
+  automatic_resume: false
+  completed_run_verify_then_skip: true
+  partial_run_overwrite_forbidden: true

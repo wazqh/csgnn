@@ -31,6 +31,30 @@ RECOVERY_RUNTIME_BACKEND = "vectorized_cycle_segment_v2"
 RECOVERY_RESULT_ROOT = "results/zinc/scientific_recovery_v1_k4_r6"
 RECOVERY_CHECKPOINT_ROOT = "checkpoints/zinc/scientific_recovery_v1_k4_r6"
 RECOVERY_LOG_ROOT = "logs/zinc/scientific_recovery_v1_k4_r6"
+EXPANSION_PROTOCOL_NAME = "csgnn_zinc_scientific_recovery_expansion_v1"
+EXPANSION_PROTOCOL_RELATIVE_PATH = "configs/csgnn_zinc_scientific_recovery_expansion_v1.yaml"
+EXPANSION_MODE_SCOPE = "scientific_recovery_expansion_validation_v1"
+EXPANSION_RUNTIME_BACKEND = RECOVERY_RUNTIME_BACKEND
+EXPANSION_PRIMARY_VARIANTS = RECOVERY_VARIANTS
+EXPANSION_PRIMARY_SEEDS = tuple(range(3, 10))
+EXPANSION_ABLATION_VARIANTS = ("base_gine", "cc_witness_gine")
+EXPANSION_ABLATION_SEEDS = RECOVERY_SEEDS
+EXPANSION_RUN_MATRIX = tuple(
+    (variant, seed)
+    for seed in EXPANSION_PRIMARY_SEEDS
+    for variant in EXPANSION_PRIMARY_VARIANTS
+) + tuple(
+    (variant, seed)
+    for seed in EXPANSION_ABLATION_SEEDS
+    for variant in EXPANSION_ABLATION_VARIANTS
+)
+EXPANSION_RESULT_ROOT = RECOVERY_RESULT_ROOT
+EXPANSION_CHECKPOINT_ROOT = RECOVERY_CHECKPOINT_ROOT
+EXPANSION_LOG_ROOT = RECOVERY_LOG_ROOT
+EXPANSION_BOOTSTRAP_RESAMPLES = 100000
+EXPANSION_BOOTSTRAP_SEED = 20260717
+EXPANSION_CONFIDENCE_LEVEL = 0.95
+EXPANSION_TEST_ALPHA = 0.05
 EXPECTED_CACHE_ROOT_DIGEST = "d0147d285a458653dbd1c044096c8c168d8383357655cc8e63f07b1f8c4b0f47"
 EXPECTED_COLLECTION_INTEGRITY = "f4621e37ac119e22c65ec31f22ee5a09b58c55d905a2a1ce78f55f55b01b859f"
 STRUCTURAL_SEMANTIC_SHA256 = "c1c6f25961fdc7059e13b31a2616b6fe282e064a493a500f7e369880063e6bb4"
@@ -45,6 +69,8 @@ REQUIRED_PROTOCOL_FLAGS = ("production_training_path_required", "deterministic_d
 class ZINCPilotProtocolV3: protocol_version: str; variants: tuple[str, ...]; seeds: tuple[int, ...]; run_count: int
 @dataclass(frozen=True)
 class ZINCScientificRecoveryProtocolV1: protocol_name: str; variants: tuple[str, ...]; seeds: tuple[int, ...]; run_count: int; runtime_backend: str
+@dataclass(frozen=True)
+class ZINCScientificRecoveryExpansionProtocolV1: protocol_name: str; run_matrix: tuple[tuple[str, int], ...]; run_count: int; runtime_backend: str
 @dataclass(frozen=True)
 class ZINCModelIdentityV3: variant: str; payload: Mapping[str, Any]; sha256: str
 @dataclass(frozen=True)
@@ -142,20 +168,96 @@ def validate_zinc_scientific_recovery_protocol_v1(protocol: Mapping[str, Any]) -
     )
 
 
+def validate_zinc_scientific_recovery_expansion_protocol_v1(
+    protocol: Mapping[str, Any],
+) -> ZINCScientificRecoveryExpansionProtocolV1:
+    errors: list[str] = []
+    if protocol.get("protocol_name") != EXPANSION_PROTOCOL_NAME: errors.append("protocol_name")
+    if protocol.get("protocol_version") != EXPANSION_PROTOCOL_NAME: errors.append("protocol_version")
+    if protocol.get("runtime_backend") != EXPANSION_RUNTIME_BACKEND: errors.append("runtime_backend")
+    errors += [key for key in REQUIRED_PROTOCOL_FLAGS if protocol.get(key) is not True]
+    accepted_dataset = protocol.get("accepted_dataset", {})
+    if accepted_dataset.get("dataset_id") != DATASET_ID: errors.append("dataset_id")
+    if accepted_dataset.get("dataset_source_digest") != DATASET_SOURCE_DIGEST: errors.append("dataset_source_digest")
+    if accepted_dataset.get("split_counts") != dict(SPLIT_COUNTS): errors.append("split_counts")
+    accepted_cache = protocol.get("accepted_structure_cache", {})
+    cache_checks = {
+        "selected_K": 4,
+        "selected_R": 6,
+        "structural_semantic_sha256": STRUCTURAL_SEMANTIC_SHA256,
+        "cache_collection_integrity_sha256": EXPECTED_COLLECTION_INTEGRITY,
+        "cache_root_content_digest": EXPECTED_CACHE_ROOT_DIGEST,
+        "feature_schema_sha256": FEATURE_SCHEMA_SHA256,
+        "adapter_identity_sha256": ADAPTER_IDENTITY_SHA256,
+    }
+    for key, value in cache_checks.items():
+        if accepted_cache.get(key) != value: errors.append(f"cache.{key}")
+    if protocol.get("model_contract") != MODEL_PROFILE: errors.append("model_contract")
+    if protocol.get("training_contract") != TRAINING_PROFILE: errors.append("training_contract")
+    expansion = protocol.get("expansion_contract", {})
+    run_matrix = tuple((str(row[0]), int(row[1])) for row in expansion.get("run_order", ()) if isinstance(row, (list, tuple)) and len(row) == 2)
+    if run_matrix != EXPANSION_RUN_MATRIX: errors.append("run_order")
+    if expansion.get("run_count") != len(EXPANSION_RUN_MATRIX): errors.append("run_count")
+    if tuple(expansion.get("primary_variants", ())) != EXPANSION_PRIMARY_VARIANTS: errors.append("primary_variants")
+    if tuple(expansion.get("primary_seeds", ())) != EXPANSION_PRIMARY_SEEDS: errors.append("primary_seeds")
+    if tuple(expansion.get("ablation_variants", ())) != EXPANSION_ABLATION_VARIANTS: errors.append("ablation_variants")
+    if tuple(expansion.get("ablation_seeds", ())) != EXPANSION_ABLATION_SEEDS: errors.append("ablation_seeds")
+    validation_stage = protocol.get("validation_stage_contract", {})
+    validation_checks = {
+        "validation_only": True,
+        "test_loader_forbidden": True,
+        "test_once_deferred_until_manual_confirmation": True,
+        "validation_completion_written_last": True,
+        "automatic_retry": False,
+        "automatic_resume": False,
+    }
+    for key, value in validation_checks.items():
+        if validation_stage.get(key) is not value: errors.append(f"validation_stage.{key}")
+    statistics = protocol.get("statistical_contract", {})
+    statistical_checks = {
+        "delta_definition": "full_csgnn_geodesic_cc_minus_hop_gine_geodesic_validation_mae",
+        "confidence_interval_method": "paired_bootstrap_percentile",
+        "confidence_level": EXPANSION_CONFIDENCE_LEVEL,
+        "bootstrap_resamples": EXPANSION_BOOTSTRAP_RESAMPLES,
+        "bootstrap_seed": EXPANSION_BOOTSTRAP_SEED,
+        "paired_test": "exact_two_sided_sign_flip_permutation",
+        "paired_test_alpha": EXPANSION_TEST_ALPHA,
+        "test_metrics_forbidden": True,
+    }
+    for key, value in statistical_checks.items():
+        if statistics.get(key) != value: errors.append(f"statistics.{key}")
+    roots = protocol.get("result_contract", {})
+    expected_roots = {
+        "production_result_root": EXPANSION_RESULT_ROOT,
+        "production_checkpoint_root": EXPANSION_CHECKPOINT_ROOT,
+        "production_log_root": EXPANSION_LOG_ROOT,
+    }
+    for key, value in expected_roots.items():
+        if roots.get(key) != value: errors.append(key)
+    if errors: raise ValueError("invalid scientific recovery expansion protocol: " + ", ".join(errors))
+    return ZINCScientificRecoveryExpansionProtocolV1(
+        EXPANSION_PROTOCOL_NAME,
+        run_matrix,
+        len(EXPANSION_RUN_MATRIX),
+        EXPANSION_RUNTIME_BACKEND,
+    )
+
+
 def canonical_model_identity_v3(variant: str) -> dict[str, Any]:
     if variant not in PILOT_VARIANTS: raise ValueError("variant outside v3 matrix")
     payload = {"identity_schema_version": 3, "protocol_version": PROTOCOL_VERSION, "dataset_id": DATASET_ID, "feature_schema_sha256": FEATURE_SCHEMA_SHA256, "adapter_identity_sha256": ADAPTER_IDENTITY_SHA256, "variant": variant, **MODEL_PROFILE}
     payload["model_identity_sha256"] = sha256_payload(payload); return payload
 def canonical_training_identity_v3() -> dict[str, Any]:
     payload = {"identity_schema_version": 3, "protocol_version": PROTOCOL_VERSION, **TRAINING_PROFILE}; payload["training_identity_sha256"] = sha256_payload(payload); return payload
-def canonical_comparison_identity_v3(seed: int) -> dict[str, Any]:
-    if seed not in PILOT_SEEDS: raise ValueError("seed outside v3 matrix")
+def canonical_comparison_identity_v3(seed: int, *, allow_expansion_seed: bool = False) -> dict[str, Any]:
+    allowed_seeds = tuple(range(10)) if allow_expansion_seed else PILOT_SEEDS
+    if isinstance(seed, bool) or seed not in allowed_seeds: raise ValueError("seed outside v3 matrix")
     payload = {"identity_schema_version": 3, "protocol_version": PROTOCOL_VERSION, "dataset_id": DATASET_ID, "dataset_source_digest": DATASET_SOURCE_DIGEST, "split_counts": dict(SPLIT_COUNTS), "feature_schema_sha256": FEATURE_SCHEMA_SHA256, "adapter_identity_sha256": ADAPTER_IDENTITY_SHA256, "cache_root_content_digest": EXPECTED_CACHE_ROOT_DIGEST, "cache_collection_integrity_sha256": EXPECTED_COLLECTION_INTEGRITY, "structural_semantic_sha256": STRUCTURAL_SEMANTIC_SHA256, "model_profile_without_variant": MODEL_PROFILE, "training_profile": TRAINING_PROFILE, "seed": int(seed)}
     payload["comparison_invariant_sha256"] = sha256_payload(payload); return payload
-def canonical_run_identity_v3(variant: str, seed: int, mode_scope: str = "production", *, implementation_commit: str | None = None, implementation_tree: str | None = None, protocol_name: str = PROTOCOL_VERSION, protocol_path: str | None = None, protocol_sha256: str | None = None, runtime_backend: str | None = None) -> dict[str, Any]:
+def canonical_run_identity_v3(variant: str, seed: int, mode_scope: str = "production", *, implementation_commit: str | None = None, implementation_tree: str | None = None, protocol_name: str = PROTOCOL_VERSION, protocol_path: str | None = None, protocol_sha256: str | None = None, runtime_backend: str | None = None, allow_expansion_seed: bool = False) -> dict[str, Any]:
     if protocol_sha256 is not None and (len(protocol_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in protocol_sha256)):
         raise ValueError("protocol_sha256 must be a lowercase SHA-256")
-    payload = {"identity_schema_version": 3, "protocol_version": protocol_name, "model_identity": canonical_model_identity_v3(variant), "training_identity": canonical_training_identity_v3(), "dataset_id": DATASET_ID, "dataset_source_digest": DATASET_SOURCE_DIGEST, "split_counts": dict(SPLIT_COUNTS), "cache_root": str(default_zinc_v4_cache_root()), "cache_root_content_digest": EXPECTED_CACHE_ROOT_DIGEST, "cache_collection_integrity_sha256": EXPECTED_COLLECTION_INTEGRITY, "structural_semantic_sha256": STRUCTURAL_SEMANTIC_SHA256, "feature_schema_sha256": FEATURE_SCHEMA_SHA256, "adapter_identity_sha256": ADAPTER_IDENTITY_SHA256, "variant": variant, "seed": int(seed), "mode_scope": mode_scope, "implementation_commit": implementation_commit or git_value_v3("rev-parse", "HEAD"), "implementation_tree": implementation_tree or git_value_v3("rev-parse", "HEAD^{tree}"), "comparison_invariant_sha256": comparison_invariant_sha256_v3(seed)}
+    payload = {"identity_schema_version": 3, "protocol_version": protocol_name, "model_identity": canonical_model_identity_v3(variant), "training_identity": canonical_training_identity_v3(), "dataset_id": DATASET_ID, "dataset_source_digest": DATASET_SOURCE_DIGEST, "split_counts": dict(SPLIT_COUNTS), "cache_root": str(default_zinc_v4_cache_root()), "cache_root_content_digest": EXPECTED_CACHE_ROOT_DIGEST, "cache_collection_integrity_sha256": EXPECTED_COLLECTION_INTEGRITY, "structural_semantic_sha256": STRUCTURAL_SEMANTIC_SHA256, "feature_schema_sha256": FEATURE_SCHEMA_SHA256, "adapter_identity_sha256": ADAPTER_IDENTITY_SHA256, "variant": variant, "seed": int(seed), "mode_scope": mode_scope, "implementation_commit": implementation_commit or git_value_v3("rev-parse", "HEAD"), "implementation_tree": implementation_tree or git_value_v3("rev-parse", "HEAD^{tree}"), "comparison_invariant_sha256": comparison_invariant_sha256_v3(seed, allow_expansion_seed=allow_expansion_seed)}
     if protocol_sha256 is not None:
         if not protocol_path or not runtime_backend: raise ValueError("recovery protocol path and runtime backend are required")
         payload.update({"protocol_path": protocol_path, "protocol_sha256": protocol_sha256, "runtime_backend": runtime_backend})
@@ -163,7 +265,7 @@ def canonical_run_identity_v3(variant: str, seed: int, mode_scope: str = "produc
 def model_identity_sha256_v3(variant: str) -> str: return canonical_model_identity_v3(variant)["model_identity_sha256"]
 def training_identity_sha256_v3() -> str: return canonical_training_identity_v3()["training_identity_sha256"]
 def run_identity_sha256_v3(variant: str, seed: int, mode_scope: str = "production", **kwargs: Any) -> str: return canonical_run_identity_v3(variant, seed, mode_scope, **kwargs)["run_identity_sha256"]
-def comparison_invariant_sha256_v3(seed: int) -> str: return canonical_comparison_identity_v3(seed)["comparison_invariant_sha256"]
+def comparison_invariant_sha256_v3(seed: int, *, allow_expansion_seed: bool = False) -> str: return canonical_comparison_identity_v3(seed, allow_expansion_seed=allow_expansion_seed)["comparison_invariant_sha256"]
 
 
 def canonical_zinc_scientific_recovery_identity_v1(
@@ -190,6 +292,33 @@ def canonical_zinc_scientific_recovery_identity_v1(
         protocol_path=RECOVERY_PROTOCOL_RELATIVE_PATH,
         protocol_sha256=file_sha256_v3(path),
         runtime_backend=RECOVERY_RUNTIME_BACKEND,
+    )
+
+
+def canonical_zinc_scientific_recovery_expansion_identity_v1(
+    protocol_path: str | Path,
+    variant: str,
+    seed: int,
+    *,
+    implementation_commit: str | None = None,
+    implementation_tree: str | None = None,
+) -> dict[str, Any]:
+    path = Path(protocol_path)
+    expected_path = repo_root() / EXPANSION_PROTOCOL_RELATIVE_PATH
+    if path.resolve() != expected_path.resolve(): raise ValueError("expansion requires the exact expansion protocol path")
+    validate_zinc_scientific_recovery_expansion_protocol_v1(load_zinc_pilot_protocol_v3(path))
+    if (variant, seed) not in EXPANSION_RUN_MATRIX: raise ValueError("variant/seed outside scientific recovery expansion matrix")
+    return canonical_run_identity_v3(
+        variant,
+        seed,
+        EXPANSION_MODE_SCOPE,
+        implementation_commit=implementation_commit,
+        implementation_tree=implementation_tree,
+        protocol_name=EXPANSION_PROTOCOL_NAME,
+        protocol_path=EXPANSION_PROTOCOL_RELATIVE_PATH,
+        protocol_sha256=file_sha256_v3(path),
+        runtime_backend=EXPANSION_RUNTIME_BACKEND,
+        allow_expansion_seed=True,
     )
 
 
@@ -248,6 +377,26 @@ def checkpoint_identity_sha256_v3(run_identity: Mapping[str, Any], epoch: int, n
 
 def completion_identity_sha256_v3(completion: Mapping[str, Any]) -> str:
     return sha256_payload({key: completion.get(key) for key in ("run_completion_schema_version", "status", "run_identity_sha256", "protocol_sha256", "checkpoint_identity_sha256", "variant", "seed", "best_epoch", "best_validation_mae")})
+
+
+def validation_completion_identity_sha256_v1(completion: Mapping[str, Any]) -> str:
+    return sha256_payload({
+        key: completion.get(key)
+        for key in (
+            "validation_completion_schema_version",
+            "status",
+            "scope",
+            "run_identity_sha256",
+            "protocol_sha256",
+            "checkpoint_identity_sha256",
+            "variant",
+            "seed",
+            "best_epoch",
+            "best_validation_mae",
+            "epoch_history_row_count",
+            "test_evaluation_count",
+        )
+    })
 
 
 def checkpoint_payload_v3(*, run_identity: Mapping[str, Any], model: torch.nn.Module, optimizer: torch.optim.Optimizer, epoch: int, next_epoch: int, best_validation_mae: float, best_epoch: int, epochs_without_improvement: int, epoch_history: Sequence[Mapping[str, Any]], train_order_sha256_by_epoch: Mapping[str, str], mode_scope: str, cuda_active: bool = False) -> dict[str, Any]:
@@ -354,6 +503,152 @@ def validate_run_completion_v3(run_dir: str | Path, expected: Mapping[str, Any] 
     return {"valid": not failures, "status": "valid" if not failures else "contract_violation", "failure_types": sorted(set(failures)), "completion": completion, "run_identity": identity, "cost_report": cost}
 
 
+VALIDATION_INVENTORIED_RESULT_FILES = (
+    "run_config.json",
+    "identity_manifest.json",
+    "initialization_manifest.json",
+    "epoch_history.csv",
+    "best_checkpoint_manifest.json",
+    "validation_freeze.json",
+    "cost_report.json",
+)
+
+
+def validate_validation_run_file_inventory_v1(run_dir: str | Path) -> dict[str, Any]:
+    root = Path(run_dir)
+    inventory = json.loads((root / "run_file_inventory.json").read_text())
+    failures = []
+    by_name = {row["relative_path"]: row for row in inventory.get("files", [])}
+    for name in VALIDATION_INVENTORIED_RESULT_FILES:
+        path = root / name
+        if not path.exists(): failures.append(f"inventory_missing_{name}")
+        elif name not in by_name or by_name[name].get("sha256") != file_sha256_v3(path): failures.append(f"inventory_hash_{name}")
+    for name in ("best.pt", "last.pt"):
+        key = f"checkpoint/{name}"
+        if key not in by_name: failures.append(f"inventory_missing_{key}")
+    if failures: raise ValueError(";".join(failures))
+    return inventory
+
+
+def validate_validation_completion_v1(
+    run_dir: str | Path,
+    expected: Mapping[str, Any] | None = None,
+    *,
+    checkpoint_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    root = Path(run_dir)
+    failures: list[str] = []
+
+    def read(name: str) -> dict[str, Any]:
+        try:
+            value = json.loads((root / name).read_text())
+            return value if isinstance(value, dict) else {}
+        except Exception:
+            failures.append(f"malformed_or_missing_{name}")
+            return {}
+
+    completion = read("validation_completion.json")
+    identity_manifest = read("identity_manifest.json")
+    run_config = read("run_config.json")
+    read("initialization_manifest.json")
+    freeze = read("validation_freeze.json")
+    best_manifest = read("best_checkpoint_manifest.json")
+    cost = read("cost_report.json")
+    identity = expected or identity_manifest.get("run_identity", {})
+    if completion.get("status") != "ok": failures.append("validation_completion_status")
+    if completion.get("validation_completion_schema_version") != 1: failures.append("validation_completion_schema")
+    if completion.get("validation_only") is not True: failures.append("validation_only")
+    if completion.get("test_evaluation_count") != 0 or completion.get("test_data_accessed") is not False: failures.append("test_firewall")
+    if completion.get("test_once_deferred_until_manual_confirmation") is not True: failures.append("test_once_not_deferred")
+    if not identity or identity_manifest.get("run_identity_sha256") != identity.get("run_identity_sha256"): failures.append("run_identity")
+    if completion.get("run_identity_sha256") != identity.get("run_identity_sha256"): failures.append("validation_completion_identity")
+    if completion.get("scope") != identity.get("mode_scope"): failures.append("validation_completion_scope")
+    if completion.get("variant") != identity.get("variant") or completion.get("seed") != identity.get("seed"): failures.append("validation_completion_variant_seed")
+    for key in ("protocol_path", "protocol_sha256", "runtime_backend", "implementation_commit", "implementation_tree"):
+        if identity.get(key) is not None and completion.get(key) != identity.get(key): failures.append(f"validation_completion_{key}")
+    if run_config.get("variant") != identity.get("variant") or run_config.get("seed") != identity.get("seed"): failures.append("run_config_identity")
+    run_config_training = {
+        "batch_size": TRAINING_PROFILE["batch_size"],
+        "max_epochs": TRAINING_PROFILE["max_epochs"],
+        "patience": TRAINING_PROFILE["patience"],
+        "mode_scope": identity.get("mode_scope"),
+    }
+    if any(run_config.get(key) != value for key, value in run_config_training.items()): failures.append("run_config_training")
+    for key in ("protocol_path", "protocol_sha256", "runtime_backend"):
+        if identity.get(key) is not None and run_config.get(key) != identity.get(key): failures.append(f"run_config_{key}")
+    freeze_checks = {
+        "validation_freeze_schema_version": 1,
+        "run_identity_sha256": identity.get("run_identity_sha256"),
+        "validation_selection_frozen": True,
+        "test_data_accessed": False,
+        "test_evaluation_count": 0,
+        "test_once_deferred_until_manual_confirmation": True,
+    }
+    if any(freeze.get(key) != value for key, value in freeze_checks.items()): failures.append("validation_freeze")
+    try:
+        rows = list(csv.DictReader((root / "epoch_history.csv").open()))
+        if not rows or any(int(row["train_graph_count"]) <= 0 or int(row["validation_graph_count"]) <= 0 for row in rows): failures.append("epoch_history")
+        values = [(int(row["epoch"]), float(row["validation_mae"])) for row in rows]
+        if any(not np.isfinite(value) for _, value in values): failures.append("epoch_history_nonfinite")
+        history_best_epoch, history_best_value = min(values, key=lambda row: (row[1], row[0]))
+        if completion.get("epoch_history_row_count") != len(rows): failures.append("epoch_history_count")
+        if completion.get("best_epoch") != history_best_epoch or not np.isclose(float(completion.get("best_validation_mae", np.nan)), history_best_value, rtol=0.0, atol=1e-12): failures.append("best_validation_history")
+        if freeze.get("best_epoch") != history_best_epoch or not np.isclose(float(freeze.get("best_validation_mae", np.nan)), history_best_value, rtol=0.0, atol=1e-12): failures.append("validation_freeze_best")
+    except Exception:
+        rows = []
+        failures.append("epoch_history")
+    ckpt_root = Path(checkpoint_dir) if checkpoint_dir else Path(best_manifest.get("checkpoint_dir", ""))
+    if ckpt_root:
+        try:
+            best = validate_checkpoint_v3(ckpt_root / "best.pt", identity, required_scope=identity.get("mode_scope", EXPANSION_MODE_SCOPE))
+            validate_checkpoint_v3(ckpt_root / "last.pt", identity, required_scope=identity.get("mode_scope", EXPANSION_MODE_SCOPE))
+            best_sha = file_sha256_v3(ckpt_root / "best.pt")
+            manifest_checks = {
+                "schema_version": 3,
+                "run_identity_sha256": identity.get("run_identity_sha256"),
+                "protocol_sha256": identity.get("protocol_sha256"),
+                "checkpoint_identity_sha256": best.get("checkpoint_identity_sha256"),
+                "best_checkpoint_sha256": best_sha,
+                "best_epoch": best.get("best_epoch"),
+                "best_validation_mae": best.get("best_validation_mae"),
+            }
+            if any(best_manifest.get(key) != value for key, value in manifest_checks.items()): failures.append("best_checkpoint_manifest")
+            if freeze.get("best_checkpoint_sha256") != best_sha: failures.append("validation_freeze_checkpoint")
+            if completion.get("checkpoint_identity_sha256") != best.get("checkpoint_identity_sha256"): failures.append("validation_completion_checkpoint_identity")
+        except Exception as exc:
+            failures.append("checkpoint_validation:" + str(exc))
+    try:
+        validate_validation_run_file_inventory_v1(root)
+    except Exception as exc:
+        failures.extend(str(exc).split(";"))
+    expected_completion_identity = validation_completion_identity_sha256_v1(completion)
+    if completion.get("validation_completion_identity_sha256") != expected_completion_identity: failures.append("validation_completion_identity_sha256")
+    for field in ("cache_digest_unchanged", "activity_evidence_valid", "no_nonfinite_events"):
+        if completion.get(field) is not True: failures.append(field)
+    if (root / "test_result.json").exists() or (root / "test_once_receipt.json").exists(): failures.append("test_artifact_present")
+    completion_path = root / "validation_completion.json"
+    if completion_path.exists():
+        for name in (*VALIDATION_INVENTORIED_RESULT_FILES, "run_file_inventory.json"):
+            path = root / name
+            if path.exists() and completion_path.stat().st_mtime_ns < path.stat().st_mtime_ns:
+                failures.append("validation_completion_not_written_last")
+                break
+        if ckpt_root:
+            for name in ("best.pt", "last.pt"):
+                path = ckpt_root / name
+                if path.exists() and completion_path.stat().st_mtime_ns < path.stat().st_mtime_ns:
+                    failures.append("validation_completion_not_written_last")
+                    break
+    return {
+        "valid": not failures,
+        "status": "valid" if not failures else "contract_violation",
+        "failure_types": sorted(set(failures)),
+        "completion": completion,
+        "run_identity": identity,
+        "cost_report": cost,
+    }
+
+
 def classify_existing_run_v3(run_dir: str | Path, checkpoint_dir: str | Path, log_dir: str | Path, expected: Mapping[str, Any]) -> dict[str, Any]:
     run = Path(run_dir); ckpt = Path(checkpoint_dir); log = Path(log_dir)
     all_paths = [run, ckpt, log]
@@ -364,6 +659,11 @@ def classify_existing_run_v3(run_dir: str | Path, checkpoint_dir: str | Path, lo
         report = validate_run_completion_v3(run, expected, checkpoint_dir=ckpt)
         if report["valid"]: return {"state": "valid_completed", "failures": [], "validation": report}
         if test_evidence_exists: return {"state": "post_test_incomplete_nonresumable", "failures": report["failure_types"], "validation": report}
+        return {"state": "corrupt", "failures": report["failure_types"], "validation": report}
+    if (run / "validation_completion.json").exists():
+        if test_evidence_exists: return {"state": "post_test_incomplete_nonresumable", "failures": ["test_evidence_after_validation_completion_without_final_completion"]}
+        report = validate_validation_completion_v1(run, expected, checkpoint_dir=ckpt)
+        if report["valid"]: return {"state": "valid_validation_completed", "failures": [], "validation": report}
         return {"state": "corrupt", "failures": report["failure_types"], "validation": report}
     if test_evidence_exists:
         return {"state": "post_test_incomplete_nonresumable", "failures": ["test_evidence_without_valid_completion"]}
