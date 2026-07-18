@@ -10,7 +10,7 @@ import resource
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -42,14 +42,30 @@ from csgnn.zinc_training_contracts_v3 import (  # noqa: E402
     canonical_zinc_scientific_recovery_identity_v1, capture_rng_state_v3,
     checkpoint_payload_v3, classify_existing_run_v3, completion_identity_sha256_v3,
     comparison_invariant_sha256_v3, file_sha256_v3, git_value_v3,
+    expansion_test_completion_identity_sha256_v1,
     load_zinc_pilot_protocol_v3, restore_rng_state_v3, sha256_payload,
     tracked_worktree_clean_v3, train_order_for_epoch_v3, train_order_sha256_v3,
-    validate_checkpoint_v3, validate_run_completion_v3,
+    validate_checkpoint_v3, validate_expansion_test_completion_v1, validate_run_completion_v3,
     validate_validation_completion_v1, validation_completion_identity_sha256_v1,
     validate_zinc_pilot_protocol_v3,
     validate_zinc_scientific_recovery_expansion_protocol_v1,
     validate_zinc_scientific_recovery_protocol_v1,
     verify_cache_digest_unchanged_v3,
+)
+from csgnn.zinc_followup_controls_v1 import (  # noqa: E402
+    CONTROL_TO_MODEL_VARIANT,
+    FOLLOWUP_CHECKPOINT_ROOT,
+    FOLLOWUP_CONTROL_RUN_MATRIX,
+    FOLLOWUP_CONTROL_VARIANTS,
+    FOLLOWUP_LOG_ROOT,
+    FOLLOWUP_MODE_SCOPE,
+    FOLLOWUP_PROTOCOL_PATH,
+    FOLLOWUP_PROTOCOL_RELATIVE_PATH,
+    FOLLOWUP_RESULT_ROOT,
+    build_all_cycle_cache_v1,
+    canonical_followup_control_identity_v1,
+    load_followup_protocol_v1,
+    make_control_collate_v1,
 )
 
 PRODUCTION_RESULT_ROOT = REPO_ROOT / "results/zinc/pilot_v3_k4_r6"
@@ -63,6 +79,9 @@ SCIENTIFIC_RECOVERY_LOG_ROOT = REPO_ROOT / RECOVERY_LOG_ROOT
 SCIENTIFIC_EXPANSION_RESULT_ROOT = REPO_ROOT / EXPANSION_RESULT_ROOT
 SCIENTIFIC_EXPANSION_CHECKPOINT_ROOT = REPO_ROOT / EXPANSION_CHECKPOINT_ROOT
 SCIENTIFIC_EXPANSION_LOG_ROOT = REPO_ROOT / EXPANSION_LOG_ROOT
+SCIENTIFIC_FOLLOWUP_RESULT_ROOT = REPO_ROOT / FOLLOWUP_RESULT_ROOT
+SCIENTIFIC_FOLLOWUP_CHECKPOINT_ROOT = REPO_ROOT / FOLLOWUP_CHECKPOINT_ROOT
+SCIENTIFIC_FOLLOWUP_LOG_ROOT = REPO_ROOT / FOLLOWUP_LOG_ROOT
 
 
 class IndexedDataset(Dataset):
@@ -89,6 +108,16 @@ class LifecycleDataV3:
     test_access_probe: dict[str, int]
     train_structure_preload_count: int
     validation_structure_preload_count: int
+    structure_preload_time_sec: float
+    structure_preload_peak_rss_kb: int
+
+
+@dataclass
+class TestOnlyDataV1:
+    dataset: Dataset
+    collate_fn: Callable[[Sequence[Any]], Any]
+    test_count: int
+    test_access_probe: dict[str, int]
     structure_preload_time_sec: float
     structure_preload_peak_rss_kb: int
 
@@ -135,6 +164,37 @@ def prepare_real_data_v3(*, train_indices: Sequence[int], validation_indices: Se
     def test_factory() -> Dataset:
         return IndexedDataset(_preload_real_split("test", range(SPLIT_COUNTS["test"]), probe))
     return LifecycleDataV3(IndexedDataset(train), IndexedDataset(validation), collate, len(train), len(validation), test_factory if include_test_factory else None, SPLIT_COUNTS["test"] if include_test_factory else None, probe, len(train), len(validation), preload_time, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+
+
+def prepare_real_test_only_data_v1() -> TestOnlyDataV1:
+    probe = {
+        "test_adapter_instantiation_count": 0,
+        "test_feature_access_count": 0,
+        "test_target_access_count": 0,
+        "test_inference_invocation_count": 0,
+    }
+    started = time.perf_counter()
+    rows = _preload_real_split("test", range(SPLIT_COUNTS["test"]), probe)
+    preload_time = time.perf_counter() - started
+    def collate(items: Sequence[Any]) -> ZINCRegressionBatchV1:
+        records, artifacts, targets = zip(*items)
+        return build_zinc_regression_batch_v1(
+            records,
+            artifacts,
+            targets,
+            hidden_dim=MODEL_PROFILE["hidden_dim"],
+            K=MODEL_PROFILE["K"],
+            R=MODEL_PROFILE["R"],
+        )
+
+    return TestOnlyDataV1(
+        dataset=IndexedDataset(rows),
+        collate_fn=collate,
+        test_count=SPLIT_COUNTS["test"],
+        test_access_probe=probe,
+        structure_preload_time_sec=preload_time,
+        structure_preload_peak_rss_kb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+    )
 
 
 def prepare_fixture_data_v3(probe: dict[str, int] | None = None) -> LifecycleDataV3:
@@ -294,6 +354,24 @@ def run_production_lifecycle_v3(*, identity: Mapping[str, Any], model: torch.nn.
             atomic_torch_save_v3(checkpoint_dir / "last.pt", checkpoint)
             if improved: atomic_torch_save_v3(checkpoint_dir / "best.pt", checkpoint)
             atomic_csv_write_v3(run_dir / "epoch_history.csv", rows, list(rows[0]))
+            if identity.get("protocol_name") == "csgnn_scientific_followup_v1":
+                print(
+                    json.dumps(
+                        {
+                            "event": "epoch_complete",
+                            "variant": identity["variant"],
+                            "seed": identity["seed"],
+                            "epoch": epoch,
+                            "train_mae": row["train_mae"],
+                            "validation_mae": validation_mae,
+                            "best_validation_mae": best,
+                            "best_epoch": best_epoch,
+                            "epoch_wall_time_sec": row["epoch_wall_time_sec"],
+                        },
+                        sort_keys=True,
+                    ),
+                    flush=True,
+                )
             if stop_after_epoch == epoch: return {"status": "interrupted", "next_epoch": epoch + 1, "semantic_history": _semantic_history(rows)}
             if stale >= patience: termination_reason = "early_stopping"; break
         if data.test_factory is None and validation_only_completion:
@@ -365,13 +443,27 @@ def _is_expansion_protocol(path: Path) -> bool:
     return path.resolve() == EXPANSION_PROTOCOL_PATH.resolve()
 
 
+def _is_followup_protocol(path: Path) -> bool:
+    return path.resolve() == FOLLOWUP_PROTOCOL_PATH.resolve()
+
+
 def _protocol_context(args: argparse.Namespace) -> dict[str, Any]:
+    if _is_followup_protocol(args.protocol):
+        protocol = load_followup_protocol_v1(args.protocol)
+        return {
+            "recovery": True,
+            "expansion": False,
+            "followup": True,
+            "protocol": protocol,
+            "protocol_sha256": file_sha256_v3(args.protocol),
+        }
     protocol = load_zinc_pilot_protocol_v3(args.protocol)
     if _is_expansion_protocol(args.protocol):
         validate_zinc_scientific_recovery_expansion_protocol_v1(protocol)
         return {
             "recovery": True,
             "expansion": True,
+            "followup": False,
             "protocol": protocol,
             "protocol_sha256": file_sha256_v3(args.protocol),
         }
@@ -380,6 +472,7 @@ def _protocol_context(args: argparse.Namespace) -> dict[str, Any]:
         return {
             "recovery": True,
             "expansion": False,
+            "followup": False,
             "protocol": protocol,
             "protocol_sha256": file_sha256_v3(args.protocol),
         }
@@ -387,9 +480,44 @@ def _protocol_context(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "recovery": False,
         "expansion": False,
+        "followup": False,
         "protocol": protocol,
         "protocol_sha256": file_sha256_v3(args.protocol),
     }
+
+
+def _validate_followup_control_args(args: argparse.Namespace, *, require_gpu_mapping: bool) -> None:
+    if args.approval is not None:
+        raise PermissionError("scientific follow-up does not accept approval identity")
+    if (args.variant, args.seed) not in FOLLOWUP_CONTROL_RUN_MATRIX:
+        raise ValueError("variant/seed outside scientific follow-up control matrix")
+    if require_gpu_mapping and (args.device != "cuda:0" or os.environ.get("CUDA_VISIBLE_DEVICES") != "0"):
+        raise RuntimeError("scientific follow-up requires physical GPU0 mapped to logical cuda:0")
+    expected = (
+        SCIENTIFIC_FOLLOWUP_RESULT_ROOT,
+        SCIENTIFIC_FOLLOWUP_CHECKPOINT_ROOT,
+        SCIENTIFIC_FOLLOWUP_LOG_ROOT,
+    )
+    observed = (args.result_root.resolve(), args.checkpoint_root.resolve(), args.log_root.resolve())
+    if observed != tuple(path.resolve() for path in expected):
+        raise RuntimeError("wrong scientific follow-up control roots")
+
+
+def _validate_followup_test_args(args: argparse.Namespace, *, require_gpu_mapping: bool) -> None:
+    if args.approval is not None:
+        raise PermissionError("scientific follow-up test-once does not accept approval identity")
+    if args.variant not in RECOVERY_VARIANTS or args.seed not in tuple(range(3, 10)):
+        raise ValueError("test-once execution is limited to P/Full seeds 3 through 9")
+    if require_gpu_mapping and (args.device != "cuda:0" or os.environ.get("CUDA_VISIBLE_DEVICES") != "0"):
+        raise RuntimeError("scientific follow-up test-once requires physical GPU0 mapped to logical cuda:0")
+    expected = (
+        SCIENTIFIC_EXPANSION_RESULT_ROOT,
+        SCIENTIFIC_EXPANSION_CHECKPOINT_ROOT,
+        SCIENTIFIC_EXPANSION_LOG_ROOT,
+    )
+    observed = (args.result_root.resolve(), args.checkpoint_root.resolve(), args.log_root.resolve())
+    if observed != tuple(path.resolve() for path in expected):
+        raise RuntimeError("wrong scientific recovery roots for test-once")
 
 
 def _validate_recovery_args(
@@ -426,6 +554,8 @@ def _identity(
     recovery: bool = False,
     expansion: bool = False,
 ) -> dict[str, Any]:
+    if getattr(args, "followup_control", False):
+        return canonical_followup_control_identity_v1(args.protocol, args.variant, args.seed)
     if expansion:
         return canonical_zinc_scientific_recovery_expansion_identity_v1(args.protocol, args.variant, args.seed)
     if recovery:
@@ -434,7 +564,7 @@ def _identity(
 def _run_dirs(args: argparse.Namespace) -> tuple[Path, Path, Path]: return Path(args.result_root) / args.variant / f"seed_{args.seed}", Path(args.checkpoint_root) / args.variant / f"seed_{args.seed}", Path(args.log_root) / args.variant / f"seed_{args.seed}"
 
 
-def describe() -> dict[str, Any]: return {"protocol_version": PROTOCOL_VERSION, "modes": ["--describe", "--preflight", "--cpu-smoke", "--contract-smoke", "--train", "--train-validation-only", "--resume", "--verify-run", "--verify-validation"], "variants": list(PILOT_VARIANTS), "seeds": list(PILOT_SEEDS), "production_lifecycle_function": "run_production_lifecycle_v3", "cuda_invoked": False}
+def describe() -> dict[str, Any]: return {"protocol_version": PROTOCOL_VERSION, "modes": ["--describe", "--preflight", "--cpu-smoke", "--contract-smoke", "--train", "--train-validation-only", "--resume", "--test-once", "--build-control-cache", "--verify-run", "--verify-validation", "--verify-test"], "variants": list(dict.fromkeys((*PILOT_VARIANTS, *FOLLOWUP_CONTROL_VARIANTS))), "seeds": list(range(10)), "production_lifecycle_function": "run_production_lifecycle_v3", "cuda_invoked": False}
 
 
 def preflight(args: argparse.Namespace) -> dict[str, Any]:
@@ -490,9 +620,15 @@ def train(args: argparse.Namespace, *, resume: bool, validation_only: bool = Fal
     context = _protocol_context(args)
     if context["expansion"] and not validation_only:
         raise RuntimeError("expansion protocol permits only --train-validation-only")
+    if context["followup"] and not validation_only:
+        raise RuntimeError("scientific follow-up controls permit only --train-validation-only")
     if validation_only and resume:
         raise RuntimeError("validation-only expansion does not permit automatic or runner resume")
-    if context["recovery"]:
+    if context["followup"]:
+        _validate_followup_control_args(args, require_gpu_mapping=True)
+        approval = None
+        args.followup_control = True
+    elif context["recovery"]:
         _validate_recovery_args(args, require_gpu_mapping=True, expansion=context["expansion"]); approval = None
     else:
         if validation_only: raise RuntimeError("validation-only training requires the exact expansion protocol")
@@ -502,7 +638,7 @@ def train(args: argparse.Namespace, *, resume: bool, validation_only: bool = Fal
     if not tracked_worktree_clean_v3(): raise RuntimeError("dirty production source")
     if not context["recovery"] and (args.result_root.resolve() != PRODUCTION_RESULT_ROOT.resolve() or args.checkpoint_root.resolve() != PRODUCTION_CHECKPOINT_ROOT.resolve() or args.log_root.resolve() != PRODUCTION_LOG_ROOT.resolve()): raise RuntimeError("wrong production output roots")
     identity = _identity(args, "production", approval, recovery=context["recovery"], expansion=context["expansion"]); run_dir, ckpt, log = _run_dirs(args); state = classify_existing_run_v3(run_dir, ckpt, log, identity)
-    if context["expansion"] and state["state"] == "valid_validation_completed":
+    if (context["expansion"] or context["followup"]) and state["state"] == "valid_validation_completed":
         return {"status": "validation_completed_read_only_reuse", "validation": state["validation"], "test_inference_rerun": False}
     if not context["recovery"] and state["state"] == "valid_completed": return {"status": "completed_read_only_reuse", "validation": state["validation"], "test_inference_rerun": False}
     if (resume and state["state"] != "resumable_incomplete") or (not resume and state["state"] != "absent"): raise RuntimeError(f"existing-run guard rejected {state['state']}")
@@ -512,12 +648,29 @@ def train(args: argparse.Namespace, *, resume: bool, validation_only: bool = Fal
         validation_indices=range(1000),
         include_test_factory=not validation_only,
     )
-    if context["expansion"]:
+    if context["followup"]:
+        model_variant = CONTROL_TO_MODEL_VARIANT[args.variant]
+        preload_rows = (*data.train_dataset.items, *data.validation_dataset.items)
+        data = replace(
+            data,
+            collate_fn=make_control_collate_v1(
+                data.collate_fn,
+                args.variant,
+                preload_rows,
+                protocol_path=args.protocol,
+            ),
+        )
+        variants = (
+            RECOVERY_VARIANTS
+            if model_variant == "full_csgnn_geodesic_cc"
+            else EXPANSION_ABLATION_VARIANTS
+        )
+    elif context["expansion"]:
         variants = RECOVERY_VARIANTS if args.variant in RECOVERY_VARIANTS else EXPANSION_ABLATION_VARIANTS
     else:
         variants = RECOVERY_VARIANTS if context["recovery"] else PILOT_VARIANTS
     models, init = build_paired_models_v3(_schema(), args.seed, variants=variants)
-    model = models[args.variant]
+    model = models[CONTROL_TO_MODEL_VARIANT[args.variant] if context["followup"] else args.variant]
     optimizer = torch.optim.Adam(model.parameters(), lr=TRAINING_PROFILE["learning_rate"], weight_decay=TRAINING_PROFILE["weight_decay"])
     return run_production_lifecycle_v3(
         identity=identity,
@@ -538,6 +691,267 @@ def train(args: argparse.Namespace, *, resume: bool, validation_only: bool = Fal
     )
 
 
+def _existing_expansion_identity_for_test_once(args: argparse.Namespace) -> dict[str, Any]:
+    run_dir, _, _ = _run_dirs(args)
+    manifest_path = run_dir / "identity_manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"validation identity manifest is missing: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    observed = manifest.get("run_identity")
+    if not isinstance(observed, dict):
+        raise ValueError("validation identity manifest has no run identity")
+    expected = canonical_zinc_scientific_recovery_expansion_identity_v1(
+        EXPANSION_PROTOCOL_PATH,
+        args.variant,
+        args.seed,
+        implementation_commit=observed.get("implementation_commit"),
+        implementation_tree=observed.get("implementation_tree"),
+    )
+    if observed != expected or manifest.get("run_identity_sha256") != expected["run_identity_sha256"]:
+        raise ValueError("existing expansion run identity mismatch")
+    return expected
+
+
+def run_test_once(args: argparse.Namespace) -> dict[str, Any]:
+    context = _protocol_context(args)
+    if not context["followup"]:
+        raise RuntimeError("--test-once requires the exact scientific follow-up protocol")
+    _validate_followup_test_args(args, require_gpu_mapping=True)
+    if not tracked_worktree_clean_v3():
+        raise RuntimeError("dirty production source")
+    test_execution_identity = {
+        "test_execution_commit": git_value_v3("rev-parse", "HEAD"),
+        "test_execution_tree": git_value_v3("rev-parse", "HEAD^{tree}"),
+        "test_execution_worktree_clean": True,
+        "cache_root_content_digest": EXPECTED_CACHE_ROOT_DIGEST,
+        "cache_collection_integrity_sha256": EXPECTED_COLLECTION_INTEGRITY,
+        "cache_structural_semantic_sha256": STRUCTURAL_SEMANTIC_SHA256,
+        "adapter_identity_sha256": ADAPTER_IDENTITY_SHA256,
+        "feature_schema_sha256": FEATURE_SCHEMA_SHA256,
+    }
+    protocol = context["protocol"]
+    lineage = protocol["source_lineage"]
+    frozen_summary_path = REPO_ROOT / lineage["frozen_validation_summary_path"]
+    frozen_summary_sha = lineage["frozen_validation_summary_sha256"]
+    if not frozen_summary_path.is_file() or file_sha256_v3(frozen_summary_path) != frozen_summary_sha:
+        raise RuntimeError("frozen validation decision identity mismatch")
+    frozen_summary = json.loads(frozen_summary_path.read_text(encoding="utf-8"))
+    if frozen_summary.get("test_files_read") is not False or frozen_summary.get("test_metrics_used") is not False:
+        raise RuntimeError("validation decision is not test-isolated")
+    identity = _existing_expansion_identity_for_test_once(args)
+    run_dir, checkpoint_dir, log_dir = _run_dirs(args)
+    state = classify_existing_run_v3(run_dir, checkpoint_dir, log_dir, identity)
+    if state["state"] == "valid_test_completed":
+        return {
+            "status": "test_completed_read_only_reuse",
+            "test_inference_rerun": False,
+            "validation": state["validation"],
+        }
+    if state["state"] != "valid_validation_completed":
+        raise RuntimeError(f"test-once existing-run guard rejected {state['state']}: {state.get('failures', [])}")
+    verify_cache_digest_unchanged_v3()
+    lock = _acquire_lock(run_dir)
+    try:
+        state = classify_existing_run_v3(run_dir, checkpoint_dir, log_dir, identity)
+        if state["state"] != "valid_validation_completed":
+            raise RuntimeError(f"test-once state changed after lock acquisition: {state['state']}")
+        validation = validate_validation_completion_v1(run_dir, identity, checkpoint_dir=checkpoint_dir)
+        if not validation["valid"]:
+            raise RuntimeError("validation completion failed before test-once: " + ",".join(validation["failure_types"]))
+        best_payload = validate_checkpoint_v3(
+            checkpoint_dir / "best.pt",
+            identity,
+            required_scope=identity["mode_scope"],
+        )
+        best_sha = file_sha256_v3(checkpoint_dir / "best.pt")
+        best_manifest = json.loads((run_dir / "best_checkpoint_manifest.json").read_text(encoding="utf-8"))
+        if best_manifest.get("best_checkpoint_sha256") != best_sha:
+            raise RuntimeError("best checkpoint digest mismatch before test-once")
+        models, _ = build_paired_models_v3(_schema(), args.seed, variants=RECOVERY_VARIANTS)
+        model = models[args.variant]
+        model.load_state_dict(best_payload["model_state"])
+        device = torch.device("cuda:0")
+        model.to(device)
+        torch.cuda.reset_peak_memory_stats(device)
+        candidate = {
+            "test_once_candidate_schema_version": 1,
+            "status": "validation_frozen_test_not_started",
+            "run_identity_sha256": identity["run_identity_sha256"],
+            "training_protocol_sha256": identity["protocol_sha256"],
+            "test_protocol_path": FOLLOWUP_PROTOCOL_RELATIVE_PATH,
+            "test_protocol_sha256": context["protocol_sha256"],
+            "frozen_validation_summary_path": lineage["frozen_validation_summary_path"],
+            "frozen_validation_summary_sha256": frozen_summary_sha,
+            "validation_completion_identity_sha256": validation["completion"]["validation_completion_identity_sha256"],
+            "checkpoint_identity_sha256": best_payload["checkpoint_identity_sha256"],
+            "best_checkpoint_sha256": best_sha,
+            "best_epoch": int(validation["completion"]["best_epoch"]),
+            "best_validation_mae": float(validation["completion"]["best_validation_mae"]),
+            "validation_decision_frozen_before_test": True,
+            "test_evaluation_count": 0,
+            **test_execution_identity,
+        }
+        candidate_path = run_dir / "test_once_candidate.json"
+        if candidate_path.exists():
+            existing_candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
+            if existing_candidate != candidate:
+                raise RuntimeError("existing test-once candidate mismatch")
+        else:
+            atomic_json_write_v3(candidate_path, candidate)
+        preload_started = time.perf_counter()
+        test_data = prepare_real_test_only_data_v1()
+        test_preload_wall = time.perf_counter() - preload_started
+        if test_data.test_access_probe["test_inference_invocation_count"] != 0:
+            raise RuntimeError("test inference was invoked during preload")
+        started_record = {
+            "test_inference_started_schema_version": 1,
+            "run_identity_sha256": identity["run_identity_sha256"],
+            "test_protocol_sha256": context["protocol_sha256"],
+            "frozen_validation_summary_sha256": frozen_summary_sha,
+            "best_checkpoint_sha256": best_sha,
+            "test_inference_invocation_count": 1,
+            "second_inference_forbidden": True,
+            **test_execution_identity,
+        }
+        atomic_json_write_v3(run_dir / "test_inference_started.json", started_record)
+        test_data.test_access_probe["test_inference_invocation_count"] = 1
+        loader = _loader(
+            test_data.dataset,
+            batch_size=TRAINING_PROFILE["batch_size"],
+            order=None,
+            collate_fn=test_data.collate_fn,
+        )
+        inference_started = time.perf_counter()
+        test_mae, test_absolute_error_sum, test_count = _evaluate(model, loader, device)
+        torch.cuda.synchronize(device)
+        inference_wall = time.perf_counter() - inference_started
+        if test_count != test_data.test_count or not math.isfinite(test_mae):
+            raise RuntimeError("test-once produced invalid count or nonfinite MAE")
+        test_result = {
+            "schema_version": 3,
+            "run_identity": identity["run_identity_sha256"],
+            "training_protocol_sha256": identity["protocol_sha256"],
+            "test_protocol_sha256": context["protocol_sha256"],
+            "frozen_validation_summary_sha256": frozen_summary_sha,
+            "best_checkpoint_sha256": best_sha,
+            "best_epoch": int(validation["completion"]["best_epoch"]),
+            "best_validation_mae": float(validation["completion"]["best_validation_mae"]),
+            "test_graph_count": test_count,
+            "test_absolute_error_sum": test_absolute_error_sum,
+            "test_mae": test_mae,
+            "descriptive_only": False,
+            "used_for_checkpoint_selection": False,
+            "used_for_early_stopping": False,
+            "used_for_pilot_decision": False,
+            "used_for_validation_decision": False,
+            "test_evaluation_count": 1,
+            **test_execution_identity,
+        }
+        test_result_path = run_dir / "test_result.json"
+        atomic_json_write_v3(test_result_path, test_result)
+        receipt = {
+            "receipt_schema_version": 3,
+            "run_identity": identity["run_identity_sha256"],
+            "test_protocol_sha256": context["protocol_sha256"],
+            "frozen_validation_summary_sha256": frozen_summary_sha,
+            "test_result_sha256": file_sha256_v3(test_result_path),
+            "best_checkpoint_sha256": best_sha,
+            "test_access_started_after_validation_freeze": True,
+            "test_inference_invocation_count": 1,
+            "test_evaluation_count": 1,
+            **test_execution_identity,
+        }
+        receipt_path = run_dir / "test_once_receipt.json"
+        atomic_json_write_v3(receipt_path, receipt)
+        test_cost_path = run_dir / "test_cost_report.json"
+        atomic_json_write_v3(
+            test_cost_path,
+            {
+                "test_cost_schema_version": 1,
+                "run_identity_sha256": identity["run_identity_sha256"],
+                "test_protocol_sha256": context["protocol_sha256"],
+                "frozen_validation_summary_sha256": frozen_summary_sha,
+                "test_preload_wall_time_sec": test_preload_wall,
+                "test_structure_preload_time_sec": test_data.structure_preload_time_sec,
+                "test_inference_wall_time_sec": inference_wall,
+                "test_graph_count": test_count,
+                "test_graphs_per_second": test_count / inference_wall,
+                "peak_cpu_rss_kb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                "test_preload_peak_rss_kb": test_data.structure_preload_peak_rss_kb,
+                "peak_gpu_memory_bytes": torch.cuda.max_memory_allocated(device),
+                **test_execution_identity,
+            },
+        )
+        completion = {
+            "test_completion_schema_version": 1,
+            "status": "ok",
+            "run_identity_sha256": identity["run_identity_sha256"],
+            "training_protocol_sha256": identity["protocol_sha256"],
+            "test_protocol_path": FOLLOWUP_PROTOCOL_RELATIVE_PATH,
+            "test_protocol_sha256": context["protocol_sha256"],
+            "frozen_validation_summary_path": lineage["frozen_validation_summary_path"],
+            "frozen_validation_summary_sha256": frozen_summary_sha,
+            "validation_completion_identity_sha256": validation["completion"]["validation_completion_identity_sha256"],
+            "checkpoint_identity_sha256": best_payload["checkpoint_identity_sha256"],
+            "test_result_sha256": file_sha256_v3(test_result_path),
+            "test_once_receipt_sha256": file_sha256_v3(receipt_path),
+            "test_cost_report_sha256": file_sha256_v3(test_cost_path),
+            "variant": args.variant,
+            "seed": args.seed,
+            "test_graph_count": test_count,
+            "test_evaluation_count": 1,
+            "validation_decision_frozen_before_test": True,
+            "used_for_checkpoint_selection": False,
+            "used_for_early_stopping": False,
+            "used_for_validation_decision": False,
+            **test_execution_identity,
+        }
+        completion["test_completion_identity_sha256"] = expansion_test_completion_identity_sha256_v1(completion)
+        time.sleep(0.002)
+        atomic_json_write_v3(run_dir / "test_completion.json", completion)
+        report = validate_expansion_test_completion_v1(
+            run_dir,
+            identity,
+            checkpoint_dir=checkpoint_dir,
+            expected_test_protocol_sha256=context["protocol_sha256"],
+            expected_frozen_validation_sha256=frozen_summary_sha,
+            expected_test_execution_commit=test_execution_identity["test_execution_commit"],
+            expected_test_execution_tree=test_execution_identity["test_execution_tree"],
+        )
+        if not report["valid"]:
+            raise RuntimeError("test-once completion validation failed: " + ",".join(report["failure_types"]))
+        return {
+            **completion,
+            "test_mae": test_mae,
+            "test_inference_rerun": False,
+            "completion_validation": report,
+        }
+    finally:
+        _release_lock(lock)
+
+
+def verify_test_once(args: argparse.Namespace) -> dict[str, Any]:
+    context = _protocol_context(args)
+    if not context["followup"]:
+        raise RuntimeError("--verify-test requires the exact scientific follow-up protocol")
+    _validate_followup_test_args(args, require_gpu_mapping=False)
+    identity = _existing_expansion_identity_for_test_once(args)
+    run_dir, checkpoint_dir, _ = _run_dirs(args)
+    lineage = context["protocol"]["source_lineage"]
+    report = validate_expansion_test_completion_v1(
+        run_dir,
+        identity,
+        checkpoint_dir=checkpoint_dir,
+        expected_test_protocol_sha256=context["protocol_sha256"],
+        expected_frozen_validation_sha256=lineage["frozen_validation_summary_sha256"],
+        expected_test_execution_commit=git_value_v3("rev-parse", "HEAD"),
+        expected_test_execution_tree=git_value_v3("rev-parse", "HEAD^{tree}"),
+    )
+    if not report["valid"]:
+        raise RuntimeError("test-once verification failed: " + ",".join(report["failure_types"]))
+    return {"verify_test_passed": True, "read_only": True, "test_inference_rerun": False, **report}
+
+
 def verify_run(args: argparse.Namespace) -> dict[str, Any]:
     context = _protocol_context(args)
     if context["expansion"]: raise RuntimeError("expansion validation requires --verify-validation")
@@ -551,10 +965,15 @@ def verify_run(args: argparse.Namespace) -> dict[str, Any]:
 
 def verify_validation_run(args: argparse.Namespace) -> dict[str, Any]:
     context = _protocol_context(args)
-    if not context["expansion"]:
-        raise RuntimeError("--verify-validation requires the exact expansion protocol")
-    _validate_recovery_args(args, require_gpu_mapping=False, expansion=True)
-    identity = _identity(args, "production", recovery=True, expansion=True)
+    if context["followup"]:
+        _validate_followup_control_args(args, require_gpu_mapping=False)
+        args.followup_control = True
+        identity = _identity(args, FOLLOWUP_MODE_SCOPE, recovery=True)
+    elif context["expansion"]:
+        _validate_recovery_args(args, require_gpu_mapping=False, expansion=True)
+        identity = _identity(args, "production", recovery=True, expansion=True)
+    else:
+        raise RuntimeError("--verify-validation requires the exact expansion or follow-up protocol")
     run_dir, ckpt, _ = _run_dirs(args)
     report = validate_validation_completion_v1(run_dir, identity, checkpoint_dir=ckpt)
     if not report["valid"]:
@@ -571,14 +990,22 @@ def verify_validation_run(args: argparse.Namespace) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Reliable ZINC pilot production lifecycle v3")
     modes = parser.add_mutually_exclusive_group(required=True)
-    for mode in ("describe", "preflight", "cpu-smoke", "contract-smoke", "train", "train-validation-only", "resume", "verify", "verify-run", "verify-validation"): modes.add_argument("--" + mode, action="store_true")
-    parser.add_argument("--protocol", type=Path, default=REPO_ROOT / "configs/csgnn_zinc_pilot_protocol_v3.yaml"); parser.add_argument("--approval", type=Path); parser.add_argument("--variant", choices=PILOT_VARIANTS, default="base_gine"); parser.add_argument("--seed", type=int, default=0); parser.add_argument("--device", required=True); parser.add_argument("--result-root", type=Path, default=PRODUCTION_RESULT_ROOT); parser.add_argument("--checkpoint-root", type=Path, default=PRODUCTION_CHECKPOINT_ROOT); parser.add_argument("--log-root", type=Path, default=PRODUCTION_LOG_ROOT); parser.add_argument("--json", action="store_true"); args, unknown = parser.parse_known_args()
+    for mode in ("describe", "preflight", "cpu-smoke", "contract-smoke", "train", "train-validation-only", "resume", "test-once", "build-control-cache", "verify", "verify-run", "verify-validation", "verify-test"): modes.add_argument("--" + mode, action="store_true")
+    parser.add_argument("--protocol", type=Path, default=REPO_ROOT / "configs/csgnn_zinc_pilot_protocol_v3.yaml"); parser.add_argument("--approval", type=Path); parser.add_argument("--variant", choices=tuple(dict.fromkeys((*PILOT_VARIANTS, *FOLLOWUP_CONTROL_VARIANTS))), default="base_gine"); parser.add_argument("--seed", type=int, default=0); parser.add_argument("--device", required=True); parser.add_argument("--result-root", type=Path, default=PRODUCTION_RESULT_ROOT); parser.add_argument("--checkpoint-root", type=Path, default=PRODUCTION_CHECKPOINT_ROOT); parser.add_argument("--log-root", type=Path, default=PRODUCTION_LOG_ROOT); parser.add_argument("--json", action="store_true"); args, unknown = parser.parse_known_args()
     if unknown: raise SystemExit("scientific/training CLI overrides are forbidden: " + " ".join(unknown))
     try:
         if args.describe: report = describe()
         elif args.preflight: report = preflight(args)
         elif args.cpu_smoke: report = cpu_smoke(args)
         elif args.contract_smoke: report = contract_smoke(args)
+        elif args.build_control_cache:
+            if not _is_followup_protocol(args.protocol) or args.device != "cpu":
+                raise RuntimeError("--build-control-cache requires the exact follow-up protocol and --device cpu")
+            if not tracked_worktree_clean_v3():
+                raise RuntimeError("dirty production source")
+            report = build_all_cycle_cache_v1(args.protocol)
+        elif args.test_once: report = run_test_once(args)
+        elif args.verify_test: report = verify_test_once(args)
         elif args.verify_validation: report = verify_validation_run(args)
         elif args.verify or args.verify_run: report = verify_run(args)
         else: report = train(args, resume=args.resume, validation_only=args.train_validation_only)

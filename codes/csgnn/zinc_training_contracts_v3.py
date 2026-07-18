@@ -399,6 +399,36 @@ def validation_completion_identity_sha256_v1(completion: Mapping[str, Any]) -> s
     })
 
 
+def expansion_test_completion_identity_sha256_v1(completion: Mapping[str, Any]) -> str:
+    return sha256_payload({
+        key: completion.get(key)
+        for key in (
+            "test_completion_schema_version",
+            "status",
+            "run_identity_sha256",
+            "training_protocol_sha256",
+            "test_protocol_sha256",
+            "frozen_validation_summary_sha256",
+            "test_execution_commit",
+            "test_execution_tree",
+            "test_execution_worktree_clean",
+            "cache_root_content_digest",
+            "cache_collection_integrity_sha256",
+            "cache_structural_semantic_sha256",
+            "adapter_identity_sha256",
+            "feature_schema_sha256",
+            "validation_completion_identity_sha256",
+            "checkpoint_identity_sha256",
+            "test_result_sha256",
+            "test_once_receipt_sha256",
+            "test_cost_report_sha256",
+            "variant",
+            "seed",
+            "test_evaluation_count",
+        )
+    })
+
+
 def checkpoint_payload_v3(*, run_identity: Mapping[str, Any], model: torch.nn.Module, optimizer: torch.optim.Optimizer, epoch: int, next_epoch: int, best_validation_mae: float, best_epoch: int, epochs_without_improvement: int, epoch_history: Sequence[Mapping[str, Any]], train_order_sha256_by_epoch: Mapping[str, str], mode_scope: str, cuda_active: bool = False) -> dict[str, Any]:
     return {"checkpoint_schema_version": 3, "protocol_identity": run_identity.get("protocol_version", PROTOCOL_VERSION), "protocol_path": run_identity.get("protocol_path"), "protocol_sha256": run_identity.get("protocol_sha256"), "runtime_backend": run_identity.get("runtime_backend"), "checkpoint_identity_sha256": checkpoint_identity_sha256_v3(run_identity, epoch, next_epoch), "model_identity": run_identity["model_identity"], "training_identity": run_identity["training_identity"], "run_identity": dict(run_identity), "comparison_invariant_sha256": run_identity["comparison_invariant_sha256"], "implementation_commit": run_identity["implementation_commit"], "implementation_tree": run_identity["implementation_tree"], "implementation_worktree_clean": tracked_worktree_clean_v3(), "dataset_source_digest": DATASET_SOURCE_DIGEST, "feature_schema_sha256": FEATURE_SCHEMA_SHA256, "adapter_identity_sha256": ADAPTER_IDENTITY_SHA256, "cache_collection_integrity_sha256": EXPECTED_COLLECTION_INTEGRITY, "cache_root_content_digest": EXPECTED_CACHE_ROOT_DIGEST, "structural_semantic_sha256": STRUCTURAL_SEMANTIC_SHA256, "variant": run_identity["variant"], "seed": run_identity["seed"], "epoch": epoch, "next_epoch": next_epoch, "model_state": model.state_dict(), "optimizer_state": optimizer.state_dict(), "best_validation_mae": best_validation_mae, "best_epoch": best_epoch, "epochs_without_improvement": epochs_without_improvement, "epoch_history": list(epoch_history), "epoch_history_row_count": len(epoch_history), "train_order_sha256_by_epoch": dict(train_order_sha256_by_epoch), "rng_state": capture_rng_state_v3(cuda_active=cuda_active), "test_evaluation_count": 0, "mode_scope": mode_scope}
 
@@ -535,6 +565,7 @@ def validate_validation_completion_v1(
     expected: Mapping[str, Any] | None = None,
     *,
     checkpoint_dir: str | Path | None = None,
+    allow_test_artifacts: bool = False,
 ) -> dict[str, Any]:
     root = Path(run_dir)
     failures: list[str] = []
@@ -625,7 +656,14 @@ def validate_validation_completion_v1(
     if completion.get("validation_completion_identity_sha256") != expected_completion_identity: failures.append("validation_completion_identity_sha256")
     for field in ("cache_digest_unchanged", "activity_evidence_valid", "no_nonfinite_events"):
         if completion.get(field) is not True: failures.append(field)
-    if (root / "test_result.json").exists() or (root / "test_once_receipt.json").exists(): failures.append("test_artifact_present")
+    if not allow_test_artifacts and (
+        (root / "test_result.json").exists()
+        or (root / "test_once_receipt.json").exists()
+        or (root / "test_inference_started.json").exists()
+        or (root / "test_cost_report.json").exists()
+        or (root / "test_completion.json").exists()
+    ):
+        failures.append("test_artifact_present")
     completion_path = root / "validation_completion.json"
     if completion_path.exists():
         for name in (*VALIDATION_INVENTORIED_RESULT_FILES, "run_file_inventory.json"):
@@ -649,18 +687,194 @@ def validate_validation_completion_v1(
     }
 
 
+def validate_expansion_test_completion_v1(
+    run_dir: str | Path,
+    expected: Mapping[str, Any],
+    *,
+    checkpoint_dir: str | Path,
+    expected_test_protocol_sha256: str | None = None,
+    expected_frozen_validation_sha256: str | None = None,
+    expected_test_execution_commit: str | None = None,
+    expected_test_execution_tree: str | None = None,
+) -> dict[str, Any]:
+    root = Path(run_dir)
+    failures: list[str] = []
+
+    def read(name: str) -> dict[str, Any]:
+        try:
+            value = json.loads((root / name).read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
+        except Exception:
+            failures.append(f"malformed_or_missing_{name}")
+            return {}
+
+    completion = read("test_completion.json")
+    validation_report = validate_validation_completion_v1(
+        root,
+        expected,
+        checkpoint_dir=checkpoint_dir,
+        allow_test_artifacts=True,
+    )
+    if not validation_report["valid"]:
+        failures.extend(f"validation_stage:{item}" for item in validation_report["failure_types"])
+    try:
+        receipt_report = validate_test_receipt_v3(root, expected)
+    except Exception as exc:
+        receipt_report = {}
+        failures.extend(str(exc).split(";"))
+    result_path = root / "test_result.json"
+    receipt_path = root / "test_once_receipt.json"
+    cost_path = root / "test_cost_report.json"
+    started_path = root / "test_inference_started.json"
+    started = read("test_inference_started.json")
+    cost = read("test_cost_report.json")
+    required = {
+        "test_completion_schema_version": 1,
+        "status": "ok",
+        "run_identity_sha256": expected.get("run_identity_sha256"),
+        "training_protocol_sha256": expected.get("protocol_sha256"),
+        "checkpoint_identity_sha256": validation_report.get("completion", {}).get("checkpoint_identity_sha256"),
+        "variant": expected.get("variant"),
+        "seed": expected.get("seed"),
+        "test_evaluation_count": 1,
+        "validation_decision_frozen_before_test": True,
+        "used_for_checkpoint_selection": False,
+        "used_for_early_stopping": False,
+        "used_for_validation_decision": False,
+        "test_execution_worktree_clean": True,
+        "cache_root_content_digest": EXPECTED_CACHE_ROOT_DIGEST,
+        "cache_collection_integrity_sha256": EXPECTED_COLLECTION_INTEGRITY,
+        "cache_structural_semantic_sha256": STRUCTURAL_SEMANTIC_SHA256,
+        "adapter_identity_sha256": ADAPTER_IDENTITY_SHA256,
+        "feature_schema_sha256": FEATURE_SCHEMA_SHA256,
+    }
+    mismatches = [key for key, value in required.items() if completion.get(key) != value]
+    if mismatches:
+        failures.extend(f"test_completion_{key}" for key in mismatches)
+    if completion.get("validation_completion_identity_sha256") != validation_report.get("completion", {}).get(
+        "validation_completion_identity_sha256"
+    ):
+        failures.append("test_completion_validation_identity")
+    if len(str(completion.get("test_protocol_sha256", ""))) != 64:
+        failures.append("test_completion_protocol_sha256")
+    if len(str(completion.get("frozen_validation_summary_sha256", ""))) != 64:
+        failures.append("test_completion_frozen_validation_sha256")
+    if expected_test_protocol_sha256 is not None and completion.get("test_protocol_sha256") != expected_test_protocol_sha256:
+        failures.append("test_completion_expected_protocol_sha256")
+    if expected_frozen_validation_sha256 is not None and completion.get("frozen_validation_summary_sha256") != expected_frozen_validation_sha256:
+        failures.append("test_completion_expected_frozen_validation_sha256")
+    if expected_test_execution_commit is not None and completion.get("test_execution_commit") != expected_test_execution_commit:
+        failures.append("test_completion_expected_execution_commit")
+    if expected_test_execution_tree is not None and completion.get("test_execution_tree") != expected_test_execution_tree:
+        failures.append("test_completion_expected_execution_tree")
+    if len(str(completion.get("test_execution_commit", ""))) != 40 or len(str(completion.get("test_execution_tree", ""))) != 40:
+        failures.append("test_completion_execution_source")
+    if result_path.exists() and completion.get("test_result_sha256") != file_sha256_v3(result_path):
+        failures.append("test_completion_result_sha256")
+    if receipt_path.exists() and completion.get("test_once_receipt_sha256") != file_sha256_v3(receipt_path):
+        failures.append("test_completion_receipt_sha256")
+    if cost_path.exists() and completion.get("test_cost_report_sha256") != file_sha256_v3(cost_path):
+        failures.append("test_completion_cost_sha256")
+    if started.get("run_identity_sha256") != expected.get("run_identity_sha256"):
+        failures.append("test_inference_started_identity")
+    if started.get("test_inference_invocation_count") != 1:
+        failures.append("test_inference_started_count")
+    lineage_protocol = completion.get("test_protocol_sha256")
+    lineage_frozen = completion.get("frozen_validation_summary_sha256")
+    artifact_identity = {
+        "test_protocol_sha256": lineage_protocol,
+        "frozen_validation_summary_sha256": lineage_frozen,
+        "test_execution_commit": completion.get("test_execution_commit"),
+        "test_execution_tree": completion.get("test_execution_tree"),
+        "test_execution_worktree_clean": True,
+        "cache_root_content_digest": EXPECTED_CACHE_ROOT_DIGEST,
+        "cache_collection_integrity_sha256": EXPECTED_COLLECTION_INTEGRITY,
+        "cache_structural_semantic_sha256": STRUCTURAL_SEMANTIC_SHA256,
+        "adapter_identity_sha256": ADAPTER_IDENTITY_SHA256,
+        "feature_schema_sha256": FEATURE_SCHEMA_SHA256,
+    }
+    if any(started.get(key) != value for key, value in artifact_identity.items()):
+        failures.append("test_inference_started_lineage")
+    if receipt_report:
+        result = receipt_report["result"]
+        receipt = receipt_report["receipt"]
+        if result.get("test_evaluation_count") != 1:
+            failures.append("test_result_count")
+        if receipt.get("test_inference_invocation_count") != 1:
+            failures.append("test_receipt_invocation_count")
+        if any(result.get(key) != value for key, value in artifact_identity.items()):
+            failures.append("test_result_lineage")
+        if any(receipt.get(key) != value for key, value in artifact_identity.items()):
+            failures.append("test_receipt_lineage")
+    cost_checks = {
+        "test_cost_schema_version": 1,
+        "run_identity_sha256": expected.get("run_identity_sha256"),
+        "test_protocol_sha256": lineage_protocol,
+        "test_graph_count": completion.get("test_graph_count"),
+        **artifact_identity,
+    }
+    if any(cost.get(key) != value for key, value in cost_checks.items()):
+        failures.append("test_cost_identity")
+    for key in (
+        "test_preload_wall_time_sec",
+        "test_structure_preload_time_sec",
+        "test_inference_wall_time_sec",
+        "test_graphs_per_second",
+        "peak_cpu_rss_kb",
+        "test_preload_peak_rss_kb",
+        "peak_gpu_memory_bytes",
+    ):
+        try:
+            if not np.isfinite(float(cost[key])) or float(cost[key]) < 0.0:
+                failures.append(f"test_cost_{key}")
+        except Exception:
+            failures.append(f"test_cost_{key}")
+    expected_identity = expansion_test_completion_identity_sha256_v1(completion)
+    if completion.get("test_completion_identity_sha256") != expected_identity:
+        failures.append("test_completion_identity_sha256")
+    completion_path = root / "test_completion.json"
+    if completion_path.exists():
+        for path in (result_path, receipt_path, cost_path, started_path):
+            if path.exists() and completion_path.stat().st_mtime_ns < path.stat().st_mtime_ns:
+                failures.append("test_completion_not_written_last")
+                break
+    return {
+        "valid": not failures,
+        "status": "valid" if not failures else "contract_violation",
+        "failure_types": sorted(set(failures)),
+        "completion": completion,
+        "validation": validation_report,
+        "receipt": receipt_report,
+        "test_cost": cost,
+    }
+
+
 def classify_existing_run_v3(run_dir: str | Path, checkpoint_dir: str | Path, log_dir: str | Path, expected: Mapping[str, Any]) -> dict[str, Any]:
     run = Path(run_dir); ckpt = Path(checkpoint_dir); log = Path(log_dir)
     all_paths = [run, ckpt, log]
     existing_files = [p for root in all_paths if root.exists() for p in root.rglob("*") if p.is_file()]
     if not existing_files: return {"state": "absent", "failures": []}
-    test_evidence_exists = (run / "test_result.json").exists() or (run / "test_once_receipt.json").exists()
+    test_evidence_exists = any(
+        (run / name).exists()
+        for name in (
+            "test_inference_started.json",
+            "test_result.json",
+            "test_once_receipt.json",
+            "test_cost_report.json",
+            "test_completion.json",
+        )
+    )
     if (run / "run_completion.json").exists():
         report = validate_run_completion_v3(run, expected, checkpoint_dir=ckpt)
         if report["valid"]: return {"state": "valid_completed", "failures": [], "validation": report}
         if test_evidence_exists: return {"state": "post_test_incomplete_nonresumable", "failures": report["failure_types"], "validation": report}
         return {"state": "corrupt", "failures": report["failure_types"], "validation": report}
     if (run / "validation_completion.json").exists():
+        if (run / "test_completion.json").exists():
+            report = validate_expansion_test_completion_v1(run, expected, checkpoint_dir=ckpt)
+            if report["valid"]:
+                return {"state": "valid_test_completed", "failures": [], "validation": report}
+            return {"state": "post_test_incomplete_nonresumable", "failures": report["failure_types"], "validation": report}
         if test_evidence_exists: return {"state": "post_test_incomplete_nonresumable", "failures": ["test_evidence_after_validation_completion_without_final_completion"]}
         report = validate_validation_completion_v1(run, expected, checkpoint_dir=ckpt)
         if report["valid"]: return {"state": "valid_validation_completed", "failures": [], "validation": report}

@@ -123,6 +123,7 @@ def _contract(
 
 
 _CURRENT_BASE_ID = "molhiv_current_gine_base_v1"
+_CORRECTED_PATH_CEM_ID = "molhiv_corrected_gine_bfs_2_to_K_mean_layernorm_v1"
 _CORRECTED_FULL_CEM_ID = "molhiv_corrected_gine_bfs_2_to_K_cc_3_to_R_mean_layernorm_v1"
 
 
@@ -258,6 +259,39 @@ MOLHIV_CONTRACTS: dict[str, MolHIVVariantContract] = {
 }
 
 
+SCIENTIFIC_FOLLOWUP_CONTRACTS: dict[str, MolHIVVariantContract] = {
+    "corrected_path_cem": _contract(
+        "corrected_path_cem",
+        model_family="corrected_gine",
+        use_pathmask=True,
+        path_support_semantics="bfs_exact_hops_2_to_K",
+        path_hop_start=2,
+        path_hop_end_source="path_radius_K",
+        path_aggregation="mean",
+        path_channel_norm="layernorm",
+        structural_placement="post_backbone_once",
+        implementation_id=_CORRECTED_PATH_CEM_ID,
+        implementation_version=CORRECTED_ZERO_SUPPORT_IMPLEMENTATION_VERSION,
+        zero_support_update="exact_zero",
+    ),
+    "corrected_path_cem_K3": _contract(
+        "corrected_path_cem_K3",
+        canonical_name="corrected_path_cem",
+        model_family="corrected_gine",
+        use_pathmask=True,
+        path_support_semantics="bfs_exact_hops_2_to_K",
+        path_hop_start=2,
+        path_hop_end_source="path_radius_K",
+        path_aggregation="mean",
+        path_channel_norm="layernorm",
+        structural_placement="post_backbone_once",
+        implementation_id=_CORRECTED_PATH_CEM_ID,
+        implementation_version=CORRECTED_ZERO_SUPPORT_IMPLEMENTATION_VERSION,
+        zero_support_update="exact_zero",
+    ),
+}
+
+
 _UNSUPPORTED: dict[str, tuple[str, str]] = {
     "legacy_csgnn_original": (
         "legacy CSGNN MolHIV semantics are not recovered as an executable contract",
@@ -328,7 +362,7 @@ def _unsupported_message(name: str, claimed_semantics: str, replacement: str = "
 
 
 def require_molhiv_contract(name: str) -> MolHIVVariantContract:
-    contract = MOLHIV_CONTRACTS.get(name)
+    contract = MOLHIV_CONTRACTS.get(name) or SCIENTIFIC_FOLLOWUP_CONTRACTS.get(name)
     if contract is not None:
         if not contract.training_enabled:
             raise NotImplementedError(

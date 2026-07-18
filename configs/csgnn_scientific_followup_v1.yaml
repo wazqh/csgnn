@@ -1,0 +1,175 @@
+protocol_schema:
+  name: csgnn_scientific_followup_v1
+  version: 1
+  phase: PAPER-SCIENTIFIC-FOLLOWUP
+protocol_name: csgnn_scientific_followup_v1
+runtime_backend: vectorized_cycle_segment_v2
+
+source_lineage:
+  preparation_parent_commit: 2fda32484871c489c28fb4371d2c67dae6b78eb8
+  preparation_parent_tree: 2a4c0d053d1433c71a9ea34e4028b9be4a070900
+  recovery_protocol_path: configs/csgnn_zinc_scientific_recovery_v1.yaml
+  recovery_protocol_sha256: 363e95dc2264e2dd4844b7c374fec2f032ebfd6bc6ad9de594e887304caf64b6
+  expansion_protocol_path: configs/csgnn_zinc_scientific_recovery_expansion_v1.yaml
+  expansion_protocol_sha256: 6dce3132e83c4e6a14d47549b9de9e1f11d3af46f81d12df1c813995f4f41d3f
+  frozen_validation_summary_path: results/zinc/scientific_recovery_v1_k4_r6/ten_seed_validation_summary.json
+  frozen_validation_summary_sha256: a37f9f3fee56c1b9801309c31d8b43d4b4973d29d121573b21cc523546f841fe
+  frozen_validation_directional_pass: true
+  neural_csgnn_v1_sha256: 5f93ba73c2b4ab0b738f3cd662fd8fd9e88fb65f9e563e4f1b9dc3259b5b394f
+  neural_batch_v4_sha256: 9aefa66ef69eaea27d25952d3f92c5aa94838627cd2270fcc55e46c2c2555999
+
+zinc:
+  dataset: ZINC-12K
+  official_split_counts: {train: 10000, validation: 1000, test: 1000}
+  accepted_cache:
+    K: 4
+    R: 6
+    runtime_backend: vectorized_cycle_segment_v2
+    root_digest: d0147d285a458653dbd1c044096c8c168d8383357655cc8e63f07b1f8c4b0f47
+    collection_integrity: f4621e37ac119e22c65ec31f22ee5a09b58c55d905a2a1ce78f55f55b01b859f
+    structural_semantic_sha256: c1c6f25961fdc7059e13b31a2616b6fe282e064a493a500f7e369880063e6bb4
+  model_contract:
+    hidden_dim: 64
+    num_layers: 4
+    K: 4
+    R: 6
+    dropout: 0.0
+    readout: sum
+    path_gate_init: 0.1
+    cycle_gate_init: 0.1
+    prediction_head: [64, 64, 1]
+    prediction_head_activation: GELU
+  training_contract:
+    optimizer: Adam
+    learning_rate: 0.001
+    weight_decay: 0.0
+    loss: L1
+    batch_size: 128
+    max_epochs: 300
+    patience: 50
+    min_delta: 0.0
+    gradient_clip_norm: 5.0
+    scheduler: none
+    dtype: float32
+    AMP: false
+    target_normalization: none
+    num_workers: 0
+    pin_memory: false
+  test_once:
+    required_variants: [hop_gine_geodesic, full_csgnn_geodesic_cc]
+    required_seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    already_completed_seeds: [0, 1, 2]
+    execute_once_seeds: [3, 4, 5, 6, 7, 8, 9]
+    result_root: results/zinc/scientific_recovery_v1_k4_r6
+    checkpoint_root: checkpoints/zinc/scientific_recovery_v1_k4_r6
+    log_root: logs/zinc/scientific_recovery_v1_k4_r6
+    validation_decision_frozen_before_test: true
+    second_inference_forbidden: true
+    automatic_retry: false
+    automatic_resume: false
+    aggregate_output: results/zinc/scientific_recovery_v1_k4_r6/ten_seed_test_summary.json
+  controls:
+    result_root: results/zinc/scientific_followup_v1_k4_r6
+    checkpoint_root: checkpoints/zinc/scientific_followup_v1_k4_r6
+    log_root: logs/zinc/scientific_followup_v1_k4_r6
+    all_cycle_cache_root: cache/csgnn/zinc_all_cycle_control_v1_k4_r6
+    run_order:
+      - [base_gine, 3]
+      - [cc_witness_gine, 3]
+      - [base_gine, 4]
+      - [cc_witness_gine, 4]
+      - [full_shuffled_incidence, 0]
+      - [full_shuffled_incidence, 1]
+      - [full_shuffled_incidence, 2]
+      - [full_shuffled_incidence, 3]
+      - [full_shuffled_incidence, 4]
+      - [full_all_bounded_cycles, 0]
+      - [full_all_bounded_cycles, 1]
+      - [full_all_bounded_cycles, 2]
+    base_c_seeds: [0, 1, 2, 3, 4]
+    full_shuffled_seeds: [0, 1, 2, 3, 4]
+    full_all_cycle_seeds: [0, 1, 2]
+    shuffled_policy: fixed_graphwise_node_permutation_preserving_incidence_degree_multiset_v1
+    shuffled_seed: 20260718
+    all_cycle_policy: canonical_all_undirected_simple_cycles_length_3_to_R_v1
+    all_original_bonds_retained: true
+    validation_only: true
+    test_loader_forbidden: true
+    automatic_retry: false
+    automatic_resume: false
+    aggregate_output: results/zinc/scientific_followup_v1_k4_r6/control_validation_summary.json
+  statistics:
+    delta_definition: treatment_minus_reference
+    confidence_interval_method: paired_bootstrap_percentile
+    confidence_level: 0.95
+    bootstrap_resamples: 100000
+    bootstrap_seed: 20260718
+    paired_test: exact_two_sided_sign_flip_permutation
+    paired_test_alpha: 0.05
+    no_significance_claim_below_five_pairs: true
+
+molhiv:
+  dataset: ogbg-molhiv
+  dataset_release: ogb-1.3.6-ogbg-molhiv
+  official_split_counts: {train: 32901, validation: 4113, test: 4113}
+  metric: rocauc
+  K: 3
+  R: 6
+  variants:
+    P: corrected_path_cem_K3
+    Full: corrected_full_cem_K3_R6
+  seeds: [0, 1, 2, 3, 4]
+  run_order:
+    - [corrected_path_cem_K3, 0]
+    - [corrected_full_cem_K3_R6, 0]
+    - [corrected_path_cem_K3, 1]
+    - [corrected_full_cem_K3_R6, 1]
+    - [corrected_path_cem_K3, 2]
+    - [corrected_full_cem_K3_R6, 2]
+    - [corrected_path_cem_K3, 3]
+    - [corrected_full_cem_K3_R6, 3]
+    - [corrected_path_cem_K3, 4]
+    - [corrected_full_cem_K3_R6, 4]
+  training_contract:
+    backbone: GINE
+    hidden_dim: 64
+    num_layers: 3
+    dropout: 0.0
+    batch_size: 32
+    optimizer: Adam
+    learning_rate: 0.001
+    weight_decay: 0.0
+    scheduler: none
+    loss: BCEWithLogitsLoss
+    maximum_epochs: 50
+    early_stopping_patience: 10
+    checkpoint_selection: best_validation_rocauc
+    test_policy: exactly_once_after_validation_best_restore
+  cache_root: cache/molhiv/prepared_v3
+  result_root: results/molhiv/current_p_full_v1
+  log_root: logs/molhiv/current_p_full_v1
+  aggregate_output: results/molhiv/current_p_full_v1/five_seed_paired_summary.json
+  automatic_retry: false
+  automatic_resume: false
+
+molpcba:
+  dataset: ogbg-molpcba
+  readiness_policy: local_only_fail_closed_v1
+  local_dataset_root: datasets/ogb/ogbg_molpcba
+  existing_runner: codes/experiments/run_ogb_graph.py
+  required_backend_status: implemented_official_ogb_ap
+  allow_download: false
+  allow_training: false
+  required_before_training:
+    - local_dataset_present
+    - official_AP_backend_implemented
+    - bounded_preprocessing_scaling_audit
+    - storage_estimate
+    - explicit_large_scale_confirmation
+  readiness_output: results/scientific_followup_v1/molpcba_readiness.json
+
+reporting:
+  naphthalene_output_dir: results/scientific_followup_v1/naphthalene_fused_ring
+  cost_output: results/scientific_followup_v1/preprocessing_end_to_end_costs.json
+  all_bonds_statement: All original molecular bonds are retained; witness selection changes only the auxiliary structural channel.
+  test_metrics_must_not_enter_validation_aggregates: true

@@ -83,6 +83,7 @@ RUN_FIELDS = [
     "runner_schema_version", "model_schema_version", "checkpoint_schema_version", "completion_schema_version",
     "study_id", "comparison_group_id", "treatment_axis",
     "track", "dataset", "dataset_release", "protocol", "split_protocol", "evaluator",
+    "scientific_protocol_path", "scientific_protocol_sha256",
     "backbone", "variant", "requested_variant", "canonical_variant",
     "implementation_id", "implementation_version",
     "molhiv_implementation_id", "molhiv_implementation_version", "model_family", "backbone_implementation",
@@ -186,12 +187,16 @@ STRUCTURAL_CACHE_VARIANTS = {
     "pathmask_bfs",
     "full_cem_bfs_cc",
     "full_cem_no_dup1hop",
+    "corrected_path_cem",
+    "corrected_path_cem_K3",
     "corrected_full_cem",
     "corrected_full_cem_K3_R6",
     "reconstruction_gine_cc_lenbin_R11",
 }
 DATASET_NAME = "ogbg-molhiv"
 DATASET_RELEASE = "ogb-1.3.6-ogbg-molhiv"
+SCIENTIFIC_FOLLOWUP_PROTOCOL_RELATIVE_PATH = "configs/csgnn_scientific_followup_v1.yaml"
+SCIENTIFIC_FOLLOWUP_PROTOCOL_PATH = REPO_ROOT / SCIENTIFIC_FOLLOWUP_PROTOCOL_RELATIVE_PATH
 V3_BOUNDED_SMOKE_MAX_GRAPHS = 32
 MOLHIV_RUNNER_SCHEMA_VERSION = 2
 MOLHIV_MODEL_SCHEMA_VERSION = 2
@@ -408,6 +413,9 @@ def canonical_training_config(args: argparse.Namespace, contract: MolHIVVariantC
             "amp": False,
         },
     }
+    scientific_protocol = getattr(args, "scientific_protocol_identity", None)
+    if scientific_protocol:
+        config["scientific_protocol"] = dict(scientific_protocol)
     if getattr(args, "gpu_execution_amendment_sha256", ""):
         config["execution_device"] = {
             "approved_physical_gpu_index": int(args.approved_physical_gpu_index),
@@ -418,6 +426,31 @@ def canonical_training_config(args: argparse.Namespace, contract: MolHIVVariantC
             "gpu_execution_amendment_status": str(args.gpu_execution_amendment_status),
         }
     return config
+
+
+def scientific_protocol_identity(args: argparse.Namespace) -> dict[str, Any] | None:
+    requested = str(getattr(args, "scientific_protocol", "") or "")
+    if not requested:
+        return None
+    path = Path(requested)
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    if path.resolve() != SCIENTIFIC_FOLLOWUP_PROTOCOL_PATH.resolve():
+        raise ValueError("MolHIV scientific follow-up requires the exact follow-up protocol path")
+    from csgnn.zinc_followup_controls_v1 import load_followup_protocol_v1
+
+    protocol = load_followup_protocol_v1(path)
+    molhiv = protocol["molhiv"]
+    if getattr(args, "protocol_override", "") != "current_p_full_v1":
+        raise ValueError("scientific follow-up protocol requires --protocol_override current_p_full_v1")
+    expected_variants = set(molhiv["variants"].values())
+    if args.variant not in expected_variants or any(int(seed) not in molhiv["seeds"] for seed in args.seeds):
+        raise ValueError("MolHIV variant/seed outside the scientific follow-up matrix")
+    return {
+        "path": SCIENTIFIC_FOLLOWUP_PROTOCOL_RELATIVE_PATH,
+        "sha256": file_sha256(path),
+        "protocol_name": protocol["protocol_name"],
+    }
 
 
 def validate_cuda_determinism_environment(args: argparse.Namespace) -> None:
@@ -1140,6 +1173,8 @@ def v3_structural_preprocessing_spec(
         cc_value_transform = "none"
     if path_enabled and bins:
         preprocessing_id = f"bfs_exact_hops_{path_start}_{path_end}__cc_len{bins[0]}_{bins[-1]}_binary_logcount"
+    elif path_enabled:
+        preprocessing_id = f"bfs_exact_hops_{path_start}_{path_end}__cc_none"
     elif bins and cc_channels == ("binary",):
         preprocessing_id = f"path_none__cc_len{bins[0]}_{bins[-1]}_binary"
     elif bins:
@@ -3704,17 +3739,6 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             structural_config_hash=prep_meta.get("structural_config_hash", ""),
             cache_scope=prep_meta.get("cache_scope", "none" if not structural_variant else getattr(args, "cache_scope", "full_dataset")),
         )
-        write_run_state(run_state_file, {
-            "run_identity_hash": run_identity.run_identity_hash,
-            "training_config_hash": cfg_hash,
-            "model_identity_hash": model_identity_hash,
-            "state": "initialized",
-            "last_completed_epoch": 0,
-            "best_epoch": 0,
-            "best_valid": "",
-            "early_stop_counter": 0,
-            "test_evaluations": 0,
-        })
         start_epoch = 1
         stop_reason = "max_epoch_reached"
         last_completed_epoch = 0
@@ -3740,6 +3764,32 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
                 raise RuntimeError(f"Best checkpoint without last checkpoint is not resumable incomplete training: {best_path}")
         elif last_path.exists() and not best_path.exists():
             raise RuntimeError(f"Last checkpoint exists but best checkpoint is missing: {best_path}")
+        elif not getattr(args, "resume", False) and any(
+            path.exists()
+            for path in (
+                best_path,
+                last_path,
+                run_state_file,
+                finalization_path(ckpt_dir),
+            )
+        ):
+            raise RuntimeError(
+                f"Partial run exists and will not be overwritten: {ckpt_dir}; use explicit --resume after audit"
+            )
+        elif getattr(args, "resume", False) and not last_path.exists():
+            raise RuntimeError(f"Explicit resume requires a compatible last checkpoint: {last_path}")
+        if not getattr(args, "resume", False):
+            write_run_state(run_state_file, {
+                "run_identity_hash": run_identity.run_identity_hash,
+                "training_config_hash": cfg_hash,
+                "model_identity_hash": model_identity_hash,
+                "state": "initialized",
+                "last_completed_epoch": 0,
+                "best_epoch": 0,
+                "best_valid": "",
+                "early_stop_counter": 0,
+                "test_evaluations": 0,
+            })
         for epoch in range(start_epoch, args.epochs + 1):
             write_run_state(run_state_file, {
                 "run_identity_hash": run_identity.run_identity_hash,
@@ -3820,6 +3870,25 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
                 "training_config_hash": cfg_hash,
                 "run_identity_hash": run_identity.run_identity_hash,
             })
+            if getattr(args, "scientific_protocol_identity", None):
+                print(
+                    json.dumps(
+                        {
+                            "event": "epoch_complete",
+                            "variant": args.variant,
+                            "seed": seed,
+                            "epoch": epoch,
+                            "train_loss": train_loss,
+                            "validation_rocauc": valid,
+                            "best_validation_rocauc": best_valid,
+                            "best_epoch": best_epoch,
+                            "epoch_train_time_sec": epoch_train_time,
+                            "epoch_validation_time_sec": epoch_valid_time,
+                        },
+                        sort_keys=True,
+                    ),
+                    flush=True,
+                )
             if early_stop_triggered:
                 stop_reason = "early_stopped"
                 break
@@ -3908,6 +3977,8 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "protocol": protocol,
             "split_protocol": protocol,
             "evaluator": "ogbg-molhiv",
+            "scientific_protocol_path": (getattr(args, "scientific_protocol_identity", None) or {}).get("path", ""),
+            "scientific_protocol_sha256": (getattr(args, "scientific_protocol_identity", None) or {}).get("sha256", ""),
             "backbone": args.backbone,
             "variant": args.variant,
             "requested_variant": args.variant,
@@ -4106,6 +4177,8 @@ def run_training(args: argparse.Namespace) -> tuple[list[dict], list[dict], list
             "contract_implementation_version": contract.implementation_version,
             "seed": int(seed),
             "protocol": protocol,
+            "scientific_protocol_path": (getattr(args, "scientific_protocol_identity", None) or {}).get("path", ""),
+            "scientific_protocol_sha256": (getattr(args, "scientific_protocol_identity", None) or {}).get("sha256", ""),
             "epochs_run": last_completed_epoch,
             "last_completed_epoch": last_completed_epoch,
             "best_epoch": int(best_epoch),
@@ -4566,7 +4639,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--integration_smoke", action="store_true")
     parser.add_argument("--convergence_pilot", action="store_true")
     parser.add_argument("--convergence_protocol", default="")
-    parser.add_argument("--protocol_override", choices=["integration_v3", "integration_v3_recovery1", "integration_v3_recovery2", "pilot_v3"], default="")
+    parser.add_argument("--protocol_override", choices=["integration_v3", "integration_v3_recovery1", "integration_v3_recovery2", "pilot_v3", "current_p_full_v1"], default="")
+    parser.add_argument("--scientific_protocol", default="")
     parser.add_argument("--final_run", action="store_true")
     parser.add_argument("--early_stopping_patience", type=int, default=0)
     parser.add_argument("--dry_run", action="store_true")
@@ -4609,6 +4683,7 @@ def main() -> int:
     if args.backbone != "GINE":
         raise NotImplementedError("Phase D MolHIV runner currently implements the GINE backbone only.")
     args.molhiv_contract = require_molhiv_contract(args.variant)
+    args.scientific_protocol_identity = scientific_protocol_identity(args)
     args.enforce_dirty_worktree_policy = True
     validate_cuda_determinism_environment(args)
     for path in (args.save_dir, args.log_dir, args.data_root):
