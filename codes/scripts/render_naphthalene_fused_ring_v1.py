@@ -87,7 +87,20 @@ def overlay_cycle(
     )
 
 
-def render(output_dir: Path) -> dict[str, object]:
+FIGURE_CAPTION = (
+    "Every original molecular bond is retained. The two chordless six-membered rings are selected "
+    "as witnesses; the chorded ten-member perimeter is not added as an extra structural token.\n"
+    "CSGNN prunes auxiliary witnesses, not chemical bonds."
+)
+
+
+def render(
+    output_dir: Path,
+    *,
+    basename: str = "naphthalene_fused_ring_v1",
+    formats: Sequence[str] = ("svg", "pdf", "png"),
+    write_metadata: bool = True,
+) -> dict[str, object]:
     protocol = load_followup_protocol_v1()
     num_nodes, undirected_edges = named_graph_fixture("naphthalene")
     graph = nx.Graph()
@@ -102,7 +115,8 @@ def render(output_dir: Path) -> dict[str, object]:
         raise RuntimeError("unexpected naphthalene fused-ring fixture semantics")
     shared_bond = tuple(sorted(audit["shared_bond"]))
 
-    figure, axes = plt.subplots(1, 3, figsize=(12.2, 5.8), constrained_layout=True)
+    figure, axes = plt.subplots(1, 3, figsize=(12.2, 6.8), constrained_layout=False)
+    figure.subplots_adjust(left=0.035, right=0.965, top=0.79, bottom=0.24, wspace=0.22)
     draw_base(axes[0], graph, "(a) Original molecular graph\n11/11 bonds retained")
     nx.draw_networkx_edges(
         graph,
@@ -137,17 +151,34 @@ def render(output_dir: Path) -> dict[str, object]:
         Line2D([0], [0], color="#c026d3", lw=3.5, label="chorded outer perimeter (all-cycle only)"),
         Line2D([0], [0], color="#7c3aed", lw=4.0, label="shared bond retained and used"),
     ]
-    figure.legend(handles=legend, loc="lower center", ncol=3, fontsize=8, frameon=False)
+    figure.legend(
+        handles=legend,
+        loc="lower center",
+        bbox_to_anchor=(0.5, 0.105),
+        ncol=3,
+        fontsize=8,
+        frameon=False,
+    )
     figure.suptitle(
         "Naphthalene / fused-ring witness semantics (illustrative R=10; ZINC training remains R=6)\n"
         + ALL_BONDS_STATEMENT,
         fontsize=12,
     )
+    figure.text(0.5, 0.018, FIGURE_CAPTION, ha="center", va="bottom", fontsize=8.5)
     output_dir.mkdir(parents=True, exist_ok=True)
     outputs = {}
-    for suffix in ("svg", "pdf", "png"):
-        path = output_dir / f"naphthalene_fused_ring_v1.{suffix}"
+    allowed_formats = {"svg", "pdf", "png"}
+    requested_formats = tuple(str(suffix) for suffix in formats)
+    if not basename or Path(basename).name != basename:
+        raise ValueError("basename must be a nonempty filename stem")
+    if not requested_formats or any(suffix not in allowed_formats for suffix in requested_formats):
+        raise ValueError("formats must be selected from svg, pdf, png")
+    for suffix in requested_formats:
+        path = output_dir / f"{basename}.{suffix}"
         figure.savefig(path, dpi=300, bbox_inches="tight")
+        if suffix == "svg":
+            normalized = "\n".join(line.rstrip() for line in path.read_text(encoding="utf-8").splitlines()) + "\n"
+            path.write_text(normalized, encoding="utf-8")
         outputs[suffix] = str(path)
     plt.close(figure)
     metadata = {
@@ -173,10 +204,12 @@ def render(output_dir: Path) -> dict[str, object]:
         "shared_bond_retained": True,
         "all_original_bonds_retained": True,
         "statement": ALL_BONDS_STATEMENT,
+        "caption": FIGURE_CAPTION,
         "outputs": outputs,
     }
-    metadata_path = output_dir / "naphthalene_fused_ring_v1.json"
-    metadata_path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if write_metadata:
+        metadata_path = output_dir / f"{basename}.json"
+        metadata_path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return metadata
 
 
@@ -187,8 +220,16 @@ def main() -> int:
         type=Path,
         default=REPO_ROOT / "results/scientific_followup_v1/naphthalene_fused_ring",
     )
+    parser.add_argument("--basename", default="naphthalene_fused_ring_v1")
+    parser.add_argument("--formats", nargs="+", choices=("svg", "pdf", "png"), default=("svg", "pdf", "png"))
+    parser.add_argument("--no-metadata", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(render(args.output_dir), indent=2, sort_keys=True))
+    print(json.dumps(render(
+        args.output_dir,
+        basename=args.basename,
+        formats=args.formats,
+        write_metadata=not args.no_metadata,
+    ), indent=2, sort_keys=True))
     return 0
 
 

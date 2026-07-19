@@ -1,0 +1,68 @@
+protocol_schema:
+  name: csgnn_molpcba_current_v1
+  version: 1
+protocol_name: csgnn_molpcba_current_v1
+dataset:
+  name: ogbg-molpcba
+  release: 1
+  local_root: datasets/ogb
+  local_zip: datasets/ogb/downloads/pcba.zip
+  local_zip_sha256: 0bb12da2f3ec8b0bb80564114a6174fad2df6a3a0d3c19470b3a27813a7d4e53
+  split: scaffold
+  split_counts: {train: 350343, valid: 43793, test: 43793}
+  num_graphs: 437929
+  num_tasks: 128
+  task_type: binary classification
+  metric: ap
+  evaluator: ogbg-molpcba
+model:
+  variants: [hop_gine_geodesic, full_csgnn_geodesic_cc]
+  hidden_dim: 64
+  num_layers: 4
+  K: 4
+  R: 6
+  dropout: 0.0
+  readout: sum
+  prediction_head: [64, 64, 128]
+  prediction_head_activation: GELU
+  runtime_backend: vectorized_cycle_segment_v2
+training:
+  seeds: [0, 1, 2]
+  optimizer: Adam
+  learning_rate: 0.001
+  weight_decay: 0.0
+  scheduler: none
+  loss: BCEWithLogitsLoss
+  missing_label_mask: not_nan
+  batch_size: 128
+  max_epochs: 300
+  patience: 50
+  min_delta: 0.0
+  gradient_clip_norm: 5.0
+  dtype: float32
+  AMP: false
+  num_workers: 0
+  pin_memory: false
+  checkpoint_selection: best_validation_ap
+  test_policy: exactly_once_after_validation_best_restore
+  deterministic_seed_policy: python_numpy_torch_cuda_and_dataloader_generator
+execution:
+  device: cuda:0
+  physical_gpu: 0
+  sequential: true
+  automatic_retry: false
+  automatic_resume: false
+  replace_seed: false
+  run_order:
+    - [hop_gine_geodesic, 0]
+    - [full_csgnn_geodesic_cc, 0]
+    - [hop_gine_geodesic, 1]
+    - [full_csgnn_geodesic_cc, 1]
+    - [hop_gine_geodesic, 2]
+    - [full_csgnn_geodesic_cc, 2]
+paths:
+  structural_cache: cache/csgnn/molpcba_current_v1_k4_r6/structural_cache.sqlite3
+  result_root: results/molpcba/current_p_full_v1
+  checkpoint_root: checkpoints/molpcba/current_p_full_v1
+  log_root: logs/molpcba/current_p_full_v1
+  summary: results/molpcba/current_p_full_v1/three_seed_paired_summary.json
