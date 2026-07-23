@@ -1,0 +1,1239 @@
+{
+  "costs": {
+    "caveat": "Epoch, inference, and total wall-clock measurements were collected during shared-machine runs and are observational, not isolated hardware microbenchmarks.",
+    "molhiv": {
+      "Full": {
+        "mean_epoch_wall_time_sec": {
+          "count": 5,
+          "maximum": 39.00547511904762,
+          "mean": 36.88459085332218,
+          "median": 37.139780125,
+          "minimum": 33.538099513513515,
+          "sample_std": 2.049204166849857
+        },
+        "measurement": "observational shared-GPU telemetry",
+        "parameters": 42372,
+        "peak_gpu_memory_mb_max": 83.133,
+        "provenance_paths": [
+          "results/molhiv/current_p_full_v1/checkpoints/checkpoint_schema_v2/corrected_full_cem/ec0a4d3dd0e7b38917e035c9c843a4eca0e375ecc88757f752b74a9ffcbda8d7/seed_0/finalization.json",
+          "results/molhiv/current_p_full_v1/checkpoints/checkpoint_schema_v2/corrected_full_cem/ec0a4d3dd0e7b38917e035c9c843a4eca0e375ecc88757f752b74a9ffcbda8d7/seed_1/finalization.json",
+          "results/molhiv/current_p_full_v1/checkpoints/checkpoint_schema_v2/corrected_full_cem/ec0a4d3dd0e7b38917e035c9c843a4eca0e375ecc88757f752b74a9ffcbda8d7/seed_2/finalization.json",
+          "results/molhiv/current_p_full_v1/checkpoints/checkpoint_schema_v2/corrected_full_cem/ec0a4d3dd0e7b38917e035c9c843a4eca0e375ecc88757f752b74a9ffcbda8d7/seed_3/finalization.json",
+          "results/molhiv/current_p_full_v1/checkpoints/checkpoint_schema_v2/corrected_full_cem/ec0a4d3dd0e7b38917e035c9c843a4eca0e375ecc88757f752b74a9ffcbda8d7/seed_4/finalization.json"
+        ],
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "total_wall_time_sec": {
+          "count": 5,
+          "maximum": 1826.102633,
+          "mean": 1349.4977795999998,
+          "median": 1385.229885,
+          "minimum": 1012.364908,
+          "sample_std": 312.0989637684432
+        }
+      },
+      "P": {
+        "mean_epoch_wall_time_sec": {
+          "count": 5,
+          "maximum": 41.47343981818182,
+          "mean": 37.04690772277884,
+          "median": 35.45916890625,
+          "minimum": 32.92990183333333,
+          "sample_std": 3.810047979489692
+        },
+        "measurement": "observational shared-GPU telemetry",
+        "parameters": 41667,
+        "peak_gpu_memory_mb_max": 83.082,
+        "provenance_paths": [
+          "results/molhiv/current_p_full_v1/checkpoints/checkpoint_schema_v2/corrected_path_cem/a28aecdedd1133e63651703c85410451d1694fa93edbc31f60a025097557f44f/seed_0/finalization.json",
+          "results/molhiv/current_p_full_v1/checkpoints/checkpoint_schema_v2/corrected_path_cem/a28aecdedd1133e63651703c85410451d1694fa93edbc31f60a025097557f44f/seed_1/finalization.json",
+          "results/molhiv/current_p_full_v1/checkpoints/checkpoint_schema_v2/corrected_path_cem/a28aecdedd1133e63651703c85410451d1694fa93edbc31f60a025097557f44f/seed_2/finalization.json",
+          "results/molhiv/current_p_full_v1/checkpoints/checkpoint_schema_v2/corrected_path_cem/a28aecdedd1133e63651703c85410451d1694fa93edbc31f60a025097557f44f/seed_3/finalization.json",
+          "results/molhiv/current_p_full_v1/checkpoints/checkpoint_schema_v2/corrected_path_cem/a28aecdedd1133e63651703c85410451d1694fa93edbc31f60a025097557f44f/seed_4/finalization.json"
+        ],
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "total_wall_time_sec": {
+          "count": 5,
+          "maximum": 1896.463924,
+          "mean": 1407.0879444,
+          "median": 1427.851232,
+          "minimum": 909.224057,
+          "sample_std": 360.4838425786751
+        }
+      }
+    },
+    "molpcba": {
+      "full_csgnn_geodesic_cc": {
+        "mean_of_per_run_mean_epoch_wall_time_sec": 835.063826270825,
+        "measurement": "observational shared-GPU telemetry",
+        "peak_gpu_memory_bytes_max": 311757824,
+        "pooled_epoch_wall_time_sec": {
+          "count": 227,
+          "maximum": 1268.2446335679851,
+          "mean": 840.1511638597857,
+          "median": 763.719402014045,
+          "minimum": 745.2049798449734,
+          "sample_std": 132.32333584172542
+        },
+        "provenance_paths": [
+          "results/molpcba/current_p_full_v1/full_csgnn_geodesic_cc/seed_0/cost_report.json",
+          "results/molpcba/current_p_full_v1/full_csgnn_geodesic_cc/seed_1/cost_report.json",
+          "results/molpcba/current_p_full_v1/full_csgnn_geodesic_cc/seed_2/cost_report.json"
+        ],
+        "seeds": [
+          0,
+          1,
+          2
+        ],
+        "test_wall_time_sec": {
+          "count": 3,
+          "maximum": 78.62052444799338,
+          "mean": 72.34157493896782,
+          "median": 69.66398333397228,
+          "minimum": 68.74021703493781,
+          "sample_std": 5.457310807208723
+        },
+        "total_wall_time_sec": {
+          "count": 3,
+          "maximum": 79417.11999258597,
+          "mean": 63650.97962534564,
+          "median": 58060.00256902294,
+          "minimum": 53475.816314428,
+          "sample_std": 13844.929666265849,
+          "sum": 190952.9388760369
+        }
+      },
+      "hop_gine_geodesic": {
+        "mean_of_per_run_mean_epoch_wall_time_sec": 781.8505487996075,
+        "measurement": "observational shared-GPU telemetry",
+        "peak_gpu_memory_bytes_max": 262747136,
+        "pooled_epoch_wall_time_sec": {
+          "count": 213,
+          "maximum": 1593.3453161480138,
+          "mean": 778.7804729239324,
+          "median": 717.530000808998,
+          "minimum": 679.5397543479921,
+          "sample_std": 134.2692154278611
+        },
+        "provenance_paths": [
+          "results/molpcba/current_p_full_v1/hop_gine_geodesic/seed_0/cost_report.json",
+          "results/molpcba/current_p_full_v1/hop_gine_geodesic/seed_1/cost_report.json",
+          "results/molpcba/current_p_full_v1/hop_gine_geodesic/seed_2/cost_report.json"
+        ],
+        "seeds": [
+          0,
+          1,
+          2
+        ],
+        "test_wall_time_sec": {
+          "count": 3,
+          "maximum": 74.68994130101055,
+          "mean": 68.78161917068064,
+          "median": 66.92699947301298,
+          "minimum": 64.7279167380184,
+          "sample_std": 5.233564178993835
+        },
+        "total_wall_time_sec": {
+          "count": 3,
+          "maximum": 59765.115494003985,
+          "mean": 55367.01006859599,
+          "median": 53963.018595637055,
+          "minimum": 52372.896116146934,
+          "sample_std": 3890.966573320487,
+          "sum": 166101.03020578797
+        }
+      },
+      "structure": {
+        "build_wall_time_sec": 705.0823129219934,
+        "cache_file_sha256": "45d6adb5953568088ee70cd3dd88f2f5503a3bd731c6fa60f3548598a95cf1a1",
+        "cache_identity_sha256": "474b77b4608a245aa94fb50ecfabb4b23b99f60fa78c4c3fdec68ade797790c0",
+        "cache_size_bytes": 3441119232,
+        "cycle_tokens": 1361715,
+        "graph_count": 437929,
+        "hop_pairs": 101719726,
+        "node_cycle_incidences": 7787701,
+        "runtime_backend": "vectorized_cycle_segment_v2"
+      }
+    },
+    "zinc": {
+      "base_gine": {
+        "epoch_wall_time_sec": {
+          "count": 1387,
+          "maximum": 19.67035621596733,
+          "mean": 13.174520101619477,
+          "median": 12.291480607003905,
+          "minimum": 10.931323730037548,
+          "sample_std": 1.6301728594152767
+        },
+        "measurement": "observational shared-GPU telemetry",
+        "peak_gpu_memory_bytes_max": 111539200,
+        "provenance_paths": [
+          "results/zinc/scientific_recovery_v1_k4_r6/base_gine/seed_0/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/base_gine/seed_0/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/base_gine/seed_1/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/base_gine/seed_1/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/base_gine/seed_2/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/base_gine/seed_2/cost_report.json",
+          "results/zinc/scientific_followup_v1_k4_r6/base_gine/seed_3/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/base_gine/seed_3/cost_report.json",
+          "results/zinc/scientific_followup_v1_k4_r6/base_gine/seed_4/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/base_gine/seed_4/cost_report.json"
+        ],
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "training_wall_time_sec": {
+          "count": 5,
+          "maximum": 4662.171855589026,
+          "mean": 3668.0003873014125,
+          "median": 3694.557844694995,
+          "minimum": 2691.7755913439905,
+          "sample_std": 748.5072808618834
+        }
+      },
+      "cc_witness_gine": {
+        "epoch_wall_time_sec": {
+          "count": 1480,
+          "maximum": 24.572819421009626,
+          "mean": 19.42180330168119,
+          "median": 22.007399624504615,
+          "minimum": 13.682700898963958,
+          "sample_std": 3.6831644703727893
+        },
+        "measurement": "observational shared-GPU telemetry",
+        "peak_gpu_memory_bytes_max": 154097664,
+        "provenance_paths": [
+          "results/zinc/scientific_recovery_v1_k4_r6/cc_witness_gine/seed_0/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/cc_witness_gine/seed_0/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/cc_witness_gine/seed_1/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/cc_witness_gine/seed_1/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/cc_witness_gine/seed_2/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/cc_witness_gine/seed_2/cost_report.json",
+          "results/zinc/scientific_followup_v1_k4_r6/cc_witness_gine/seed_3/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/cc_witness_gine/seed_3/cost_report.json",
+          "results/zinc/scientific_followup_v1_k4_r6/cc_witness_gine/seed_4/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/cc_witness_gine/seed_4/cost_report.json"
+        ],
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "training_wall_time_sec": {
+          "count": 5,
+          "maximum": 6800.238926446007,
+          "mean": 5774.028159921407,
+          "median": 6116.390805335017,
+          "minimum": 4562.671888030018,
+          "sample_std": 1074.885772973442
+        }
+      },
+      "full_all_bounded_cycles": {
+        "epoch_wall_time_sec": {
+          "count": 1047,
+          "maximum": 42.402132757997606,
+          "mean": 22.167084069503105,
+          "median": 21.437934223969933,
+          "minimum": 20.169833996042144,
+          "sample_std": 2.973660120831083
+        },
+        "measurement": "observational shared-GPU telemetry",
+        "peak_gpu_memory_bytes_max": 265087488,
+        "provenance_paths": [
+          "results/zinc/scientific_followup_v1_k4_r6/full_all_bounded_cycles/seed_0/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/full_all_bounded_cycles/seed_0/cost_report.json",
+          "results/zinc/scientific_followup_v1_k4_r6/full_all_bounded_cycles/seed_1/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/full_all_bounded_cycles/seed_1/cost_report.json",
+          "results/zinc/scientific_followup_v1_k4_r6/full_all_bounded_cycles/seed_2/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/full_all_bounded_cycles/seed_2/cost_report.json",
+          "results/zinc/all_cycle_extension_v1_k4_r6/full_all_bounded_cycles/seed_3/epoch_history.csv",
+          "results/zinc/all_cycle_extension_v1_k4_r6/full_all_bounded_cycles/seed_3/cost_report.json",
+          "results/zinc/all_cycle_extension_v1_k4_r6/full_all_bounded_cycles/seed_4/epoch_history.csv",
+          "results/zinc/all_cycle_extension_v1_k4_r6/full_all_bounded_cycles/seed_4/cost_report.json"
+        ],
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "training_wall_time_sec": {
+          "count": 5,
+          "maximum": 5642.613466920971,
+          "mean": 4668.919543012011,
+          "median": 4496.527100582025,
+          "minimum": 3924.704265321023,
+          "sample_std": 781.7561199658024
+        }
+      },
+      "full_csgnn_geodesic_cc": {
+        "epoch_wall_time_sec": {
+          "count": 2391,
+          "maximum": 82.6172838289931,
+          "mean": 20.294106034342015,
+          "median": 18.206115721986862,
+          "minimum": 16.93062581101549,
+          "sample_std": 5.012565307349572
+        },
+        "measurement": "observational shared-GPU telemetry",
+        "peak_gpu_memory_bytes_max": 265362432,
+        "provenance_paths": [
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_0/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_0/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_1/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_1/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_2/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_2/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_3/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_3/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_4/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_4/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_5/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_5/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_6/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_6/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_7/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_7/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_8/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_8/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_9/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/full_csgnn_geodesic_cc/seed_9/cost_report.json"
+        ],
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "training_wall_time_sec": {
+          "count": 10,
+          "maximum": 7843.223362456978,
+          "mean": 4757.5943730587,
+          "median": 5094.7964854660095,
+          "minimum": 2663.6240224560024,
+          "sample_std": 1674.1273372548903
+        }
+      },
+      "full_shuffled_incidence": {
+        "epoch_wall_time_sec": {
+          "count": 1243,
+          "maximum": 33.962976025999524,
+          "mean": 27.920086552564946,
+          "median": 31.541119632020127,
+          "minimum": 18.83020059100818,
+          "sample_std": 5.927638890387526
+        },
+        "measurement": "observational shared-GPU telemetry",
+        "peak_gpu_memory_bytes_max": 265087488,
+        "provenance_paths": [
+          "results/zinc/scientific_followup_v1_k4_r6/full_shuffled_incidence/seed_0/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/full_shuffled_incidence/seed_0/cost_report.json",
+          "results/zinc/scientific_followup_v1_k4_r6/full_shuffled_incidence/seed_1/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/full_shuffled_incidence/seed_1/cost_report.json",
+          "results/zinc/scientific_followup_v1_k4_r6/full_shuffled_incidence/seed_2/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/full_shuffled_incidence/seed_2/cost_report.json",
+          "results/zinc/scientific_followup_v1_k4_r6/full_shuffled_incidence/seed_3/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/full_shuffled_incidence/seed_3/cost_report.json",
+          "results/zinc/scientific_followup_v1_k4_r6/full_shuffled_incidence/seed_4/epoch_history.csv",
+          "results/zinc/scientific_followup_v1_k4_r6/full_shuffled_incidence/seed_4/cost_report.json"
+        ],
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "training_wall_time_sec": {
+          "count": 5,
+          "maximum": 9155.092476635997,
+          "mean": 6970.9027092728065,
+          "median": 7328.214622383995,
+          "minimum": 5238.815504767001,
+          "sample_std": 1532.9687508560678
+        }
+      },
+      "hop_gine_geodesic": {
+        "epoch_wall_time_sec": {
+          "count": 2823,
+          "maximum": 78.08725526300259,
+          "mean": 18.600224920646976,
+          "median": 16.236608960985905,
+          "minimum": 14.248340327991173,
+          "sample_std": 7.716029195332168
+        },
+        "measurement": "observational shared-GPU telemetry",
+        "peak_gpu_memory_bytes_max": 224791552,
+        "provenance_paths": [
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_0/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_0/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_1/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_1/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_2/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_2/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_3/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_3/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_4/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_4/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_5/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_5/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_6/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_6/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_7/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_7/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_8/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_8/cost_report.json",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_9/epoch_history.csv",
+          "results/zinc/scientific_recovery_v1_k4_r6/hop_gine_geodesic/seed_9/cost_report.json"
+        ],
+        "seeds": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "training_wall_time_sec": {
+          "count": 10,
+          "maximum": 7484.725062090991,
+          "mean": 5276.310390387205,
+          "median": 4810.229520914989,
+          "minimum": 4422.925069502991,
+          "sample_std": 1062.6096372334637
+        }
+      }
+    },
+    "zinc_structure": {
+      "all_cycle": {
+        "all_original_bonds_retained": true,
+        "combined_build_wall_time_sec": 158.85153986996738,
+        "combined_cache_bytes": 16695396,
+        "test_build_wall_time_sec": 10.87886685191188,
+        "test_cache_bytes": 1387986,
+        "test_cycle_tokens": 2709,
+        "test_graph_count": 1000,
+        "test_manifest_path": "cache/csgnn/zinc_all_cycle_test_extension_v1_k4_r6/manifest.json",
+        "test_node_cycle_incidences": 15211,
+        "train_validation_build_wall_time_sec": 147.9726730180555,
+        "train_validation_cache_bytes": 15307410,
+        "train_validation_cycle_tokens": 30115,
+        "train_validation_graph_count": 11000,
+        "train_validation_manifest_path": "cache/csgnn/zinc_all_cycle_control_v1_k4_r6/manifest.json",
+        "train_validation_manifest_sha256": "b6bf2fd1eba797c9a4d313b4e705a1a76442f132d457d0fe145c43e7914ee36b",
+        "train_validation_node_cycle_incidences": 168821
+      },
+      "full": {
+        "all_split_cycle_tokens": 32819,
+        "all_split_hop_pairs": 2384274,
+        "all_split_node_cycle_incidences": 184002,
+        "build_wall_time_sec": 124.709385254886,
+        "logical_file_bytes": 167597309,
+        "manifest_path": "cache/csgnn/prepared_v4/exact_hops_2_4__cc_witness_len3_6__incidence_edges_v4/c1c6f25961fdc7059e13b31a2616b6fe282e064a493a500f7e369880063e6bb4/zinc12k_0e82a286a8b30212a8e6ae76c762e041cc17e7c5cc4132d9132793f8145a300f/manifests/collection_manifest.json",
+        "manifest_sha256": "1ca5d03e9eed956332e7f0c5c9144752bb01f0bb969f943912bf0cff47f788c4",
+        "telemetry_mismatch_note": "actual accepted artifacts are authoritative; the older graph_structure_records total of 30596 train+validation cycles is stale and is not used",
+        "train_validation_cycle_tokens": 30110,
+        "train_validation_graph_count": 11000,
+        "train_validation_hop_pairs": 2185972,
+        "train_validation_node_cycle_incidences": 168791
+      },
+      "interpretation": "Report witness selection and inductive bias. Efficiency superiority is not claimed unless the matched observed costs support it."
+    }
+  },
+  "export_source": {
+    "branch": "submission/aaai-csgnn-supplement-v1",
+    "evidence_commit": "900f24c40cf2000932fc1e401ac78d63f2425f61",
+    "evidence_tree": "2bc0b344aecaf1afaf28222629a8dd5811843681",
+    "note": "The supplement commit is intentionally outside this non-circular binding; the values identify the immutable evidence snapshot."
+  },
+  "fixed_structure": {
+    "K": 4,
+    "R": 6,
+    "all_original_edges_retained": true,
+    "runtime_backend": "vectorized_cycle_segment_v2",
+    "witness_semantics": "canonical chordless cycles of length 3 through 6"
+  },
+  "inventory": {
+    "by_dataset_unique_runs": {
+      "ZINC-12K": 40,
+      "ogbg-molhiv": 10,
+      "ogbg-molpcba": 6
+    },
+    "split_record_count": 97,
+    "test_once_run_count": 41,
+    "test_record_count": 41,
+    "unique_run_count": 56,
+    "validation_only_run_count": 15,
+    "validation_record_count": 56,
+    "zinc_controls_12_of_12_resolution": {
+      "current_control_unique_runs": 20,
+      "meaning": "The historical 12/12 status counts the second follow-up launcher's twelve validation completions: Base seeds 3-4, C seeds 3-4, Full-Shuffled seeds 0-4, and Full-All-Cycle seeds 0-2.",
+      "not_the_total_number_of_current_control_runs": true,
+      "test_runs": 0,
+      "validation_runs": 12
+    }
+  },
+  "provenance": {
+    "manifest": "supplementary/aaai/data/provenance_manifest.json",
+    "per_seed_results": "supplementary/aaai/data/per_seed_results.csv",
+    "run_inventory": "supplementary/aaai/data/run_inventory.csv",
+    "source_manifest": "supplementary/aaai/source_manifest.sha256"
+  },
+  "results": {
+    "deterministic_structural": {
+      "gate": {
+        "cycle_witness_encoding_status": "adequate",
+        "deterministic_engine_complete": true,
+        "deterministic_experiments_complete": true,
+        "exp_complete": true,
+        "flat_cp_counterexample_verified": true,
+        "full_refines_hop_verified": true,
+        "global_color_interning_complete": true,
+        "graph8c_complete": true,
+        "neural_architecture_implementation_approved": true,
+        "neural_training_approved": false,
+        "paper_exact_reproduction_approved": false,
+        "real_dataset_cache_build_approved": false,
+        "semantic_reproducibility_verified": false,
+        "shortest_path_stratified_equivalence_verified": true,
+        "shrikhande_rook_audit_complete": true,
+        "small_graph_theory_check_complete": true,
+        "sr_complete": true,
+        "strictness_claim_status": "verified_on_finite_benchmark_only"
+      },
+      "scope": "deterministic finite-benchmark realization check",
+      "selected_rows": [
+        {
+          "K": 4,
+          "R": 0,
+          "colliding_nonisomorphic_pair_count": 600,
+          "cycle_witness_count": 20583,
+          "dataset": "EXP",
+          "graph_count": 1200,
+          "method": "one_wl",
+          "node_cycle_incidence_count": 120320
+        },
+        {
+          "K": 4,
+          "R": 0,
+          "colliding_nonisomorphic_pair_count": 0,
+          "cycle_witness_count": 20583,
+          "dataset": "EXP",
+          "graph_count": 1200,
+          "method": "shortest_path_khop",
+          "node_cycle_incidence_count": 120320
+        },
+        {
+          "K": 4,
+          "R": 6,
+          "colliding_nonisomorphic_pair_count": 0,
+          "cycle_witness_count": 16102,
+          "dataset": "EXP",
+          "graph_count": 1200,
+          "method": "full_stratified_cp_cc_witness",
+          "node_cycle_incidence_count": 85666
+        },
+        {
+          "K": 4,
+          "R": 0,
+          "colliding_nonisomorphic_pair_count": 312,
+          "cycle_witness_count": 133512,
+          "dataset": "Graph8c",
+          "graph_count": 11117,
+          "method": "one_wl",
+          "node_cycle_incidence_count": 455753
+        },
+        {
+          "K": 4,
+          "R": 0,
+          "colliding_nonisomorphic_pair_count": 186,
+          "cycle_witness_count": 133512,
+          "dataset": "Graph8c",
+          "graph_count": 11117,
+          "method": "shortest_path_khop",
+          "node_cycle_incidence_count": 455753
+        },
+        {
+          "K": 4,
+          "R": 6,
+          "colliding_nonisomorphic_pair_count": 0,
+          "cycle_witness_count": 133492,
+          "dataset": "Graph8c",
+          "graph_count": 11117,
+          "method": "full_stratified_cp_cc_witness",
+          "node_cycle_incidence_count": 455612
+        },
+        {
+          "K": 4,
+          "R": 0,
+          "colliding_nonisomorphic_pair_count": 105,
+          "cycle_witness_count": 41882,
+          "dataset": "SR25",
+          "graph_count": 15,
+          "method": "one_wl",
+          "node_cycle_incidence_count": 207709
+        },
+        {
+          "K": 4,
+          "R": 0,
+          "colliding_nonisomorphic_pair_count": 105,
+          "cycle_witness_count": 41882,
+          "dataset": "SR25",
+          "graph_count": 15,
+          "method": "shortest_path_khop",
+          "node_cycle_incidence_count": 207709
+        },
+        {
+          "K": 4,
+          "R": 6,
+          "colliding_nonisomorphic_pair_count": 0,
+          "cycle_witness_count": 39833,
+          "dataset": "SR25",
+          "graph_count": 15,
+          "method": "full_stratified_cp_cc_witness",
+          "node_cycle_incidence_count": 193148
+        }
+      ]
+    },
+    "molhiv": {
+      "absolute": {
+        "Full": {
+          "test": {
+            "count": 5,
+            "maximum": 0.761662063771027,
+            "mean": 0.7266702717317832,
+            "median": 0.7280326000888391,
+            "minimum": 0.6944803878020047,
+            "sample_std": 0.024804830551124354
+          },
+          "validation": {
+            "count": 5,
+            "maximum": 0.8029161767587693,
+            "mean": 0.7916611552028219,
+            "median": 0.7933170438957475,
+            "minimum": 0.7807202870860277,
+            "sample_std": 0.008988935253682008
+          }
+        },
+        "P": {
+          "test": {
+            "count": 5,
+            "maximum": 0.7410417350663396,
+            "mean": 0.7218756638791788,
+            "median": 0.7219413275652291,
+            "minimum": 0.7038432569188282,
+            "sample_std": 0.015046507848030584
+          },
+          "validation": {
+            "count": 5,
+            "maximum": 0.8017403978052126,
+            "mean": 0.7771298745835782,
+            "median": 0.771522266313933,
+            "minimum": 0.7618649568881051,
+            "sample_std": 0.015085137649150747
+          }
+        }
+      },
+      "conclusion": "The current realization has no statistically reliable MolHIV test advantage.",
+      "direction": "higher_is_better",
+      "metric": "ROC-AUC",
+      "missing_label_masking_verified": true,
+      "official_evaluator_verified": true,
+      "official_split_verified": true,
+      "paired": {
+        "test": {
+          "confidence_interval": {
+            "confidence_level": 0.95,
+            "lower": -0.01377160624963789,
+            "method": "paired_bootstrap_percentile",
+            "random_seed": 20260718,
+            "resamples": 100000,
+            "upper": 0.029545182409857464
+          },
+          "favorable_delta_sign": "positive",
+          "mean_delta": 0.0047946078526043935,
+          "median_delta": -0.009362869116823491,
+          "p_value": 0.875,
+          "reject_null": false,
+          "sample_std_delta": 0.02804123354540213,
+          "test_method": "exact_two_sided_sign_flip_permutation",
+          "treatment_win_count": 2
+        },
+        "validation": {
+          "confidence_interval": {
+            "confidence_level": 0.95,
+            "lower": 0.0006723985890652928,
+            "method": "paired_bootstrap_percentile",
+            "random_seed": 20260718,
+            "resamples": 100000,
+            "upper": 0.030730697628845727
+          },
+          "favorable_delta_sign": "positive",
+          "mean_delta": 0.014531280619243558,
+          "median_delta": 0.009528708602782543,
+          "p_value": 0.1875,
+          "reject_null": false,
+          "sample_std_delta": 0.019057111379641407,
+          "test_method": "exact_two_sided_sign_flip_permutation",
+          "treatment_win_count": 4
+        }
+      },
+      "test_evaluated_once": true,
+      "test_from_validation_best_checkpoint": true
+    },
+    "molpcba": {
+      "absolute": {
+        "Full": {
+          "test": {
+            "count": 3,
+            "maximum": 0.22164673882310595,
+            "mean": 0.21772420334112938,
+            "median": 0.21576556272133388,
+            "minimum": 0.21576030847894834,
+            "sample_std": 0.003397016390494695
+          },
+          "validation": {
+            "count": 3,
+            "maximum": 0.23007476827036857,
+            "mean": 0.22621601071089667,
+            "median": 0.225106383957011,
+            "minimum": 0.22346687990531047,
+            "sample_std": 0.0034408575691201927
+          }
+        },
+        "P": {
+          "test": {
+            "count": 3,
+            "maximum": 0.22243276200948264,
+            "mean": 0.2131612606353214,
+            "median": 0.21023700974828052,
+            "minimum": 0.20681401014820103,
+            "sample_std": 0.008209737198220263
+          },
+          "validation": {
+            "count": 3,
+            "maximum": 0.22868663684465232,
+            "mean": 0.22300766685188556,
+            "median": 0.222003679161847,
+            "minimum": 0.21833268454915736,
+            "sample_std": 0.005249483355117728
+          }
+        }
+      },
+      "conclusion": "Full has a small positive mean delta on validation and test and wins two of three paired seeds; n=3 is descriptive evidence, not a statistically reliable advantage.",
+      "direction": "higher_is_better",
+      "metric": "AP",
+      "missing_label_mask": "not_nan",
+      "official_evaluator": "ogbg-molpcba",
+      "official_split": "scaffold",
+      "paired": {
+        "test": {
+          "confidence_interval": null,
+          "favorable_delta_sign": "positive",
+          "mean_delta": 0.004562942705807991,
+          "median_delta": 0.008951552573132848,
+          "p_value": null,
+          "reject_null": null,
+          "sample_std_delta": 0.009807459118909413,
+          "test_method": null,
+          "treatment_win_count": 2
+        },
+        "validation": {
+          "confidence_interval": null,
+          "favorable_delta_sign": "positive",
+          "mean_delta": 0.0032083438590111237,
+          "median_delta": 0.005134195356153115,
+          "p_value": null,
+          "reject_null": null,
+          "sample_std_delta": 0.006059712911489324,
+          "test_method": null,
+          "treatment_win_count": 2
+        }
+      },
+      "readiness": {
+        "cpu_parsing_finite_and_valid": true,
+        "gpu_one_batch_smoke": {
+          "full_csgnn_geodesic_cc": {
+            "batch_graph_count": 128,
+            "gradient_failures": [],
+            "gradient_tensor_count": 188,
+            "gradients_finite": true,
+            "loss": 2.368424415588379,
+            "loss_finite": true,
+            "observed_label_count": 9871,
+            "peak_gpu_memory_bytes": 274673664,
+            "prediction_finite": true,
+            "wall_time_sec": 0.07657221396220848
+          },
+          "hop_gine_geodesic": {
+            "batch_graph_count": 128,
+            "gradient_failures": [],
+            "gradient_tensor_count": 124,
+            "gradients_finite": true,
+            "loss": 1.8894232511520386,
+            "loss_finite": true,
+            "observed_label_count": 9871,
+            "peak_gpu_memory_bytes": 226297344,
+            "prediction_finite": true,
+            "wall_time_sec": 0.6976591319544241
+          }
+        },
+        "gpu_one_batch_smoke_all_finite": true,
+        "graph_count": 437929,
+        "missing_label_count": 22037742,
+        "observed_label_count": 34017170,
+        "predictive_result_generated_by_scalability_probe": false,
+        "scalability_sample_count": 4160,
+        "scalability_sample_failures": 0,
+        "task_count": 128
+      }
+    },
+    "neural_synthetic": {
+      "EXP": {
+        "mean_failure_rate": 0.0,
+        "mean_indistinguishable_pairs": 0.0,
+        "mean_runtime_sec": 8.179342974629254,
+        "num_runs": 5,
+        "std_failure_rate": 0.0,
+        "std_indistinguishable_pairs": 0.0,
+        "std_runtime_sec": 0.16731026329420515
+      },
+      "Graph8c": {
+        "mean_failure_rate": 9.32215533539804e-07,
+        "mean_indistinguishable_pairs": 57.6,
+        "mean_runtime_sec": 84.33689984302036,
+        "num_runs": 5,
+        "std_failure_rate": 3.7477745273681267e-07,
+        "std_indistinguishable_pairs": 23.156856436053666,
+        "std_runtime_sec": 3.2747441006052243
+      },
+      "SR25": {
+        "accepted_full_neural_production_summary_available": false,
+        "claim": "No full neural SR25 production result is claimed."
+      }
+    },
+    "theory_alignment": {
+      "K": 4,
+      "R": 6,
+      "complete": true,
+      "external_baseline_claim": false,
+      "initial_node_features": "uniform_unlabeled",
+      "interpretation": "The exact-hop P realization cannot distinguish this regular pair, while the dynamic chordless-cycle witness channel distinguishes it. This is a deterministic realization check, not an empirical SPD-KGNN or KP-GNN benchmark.",
+      "methods": {
+        "full_stratified_cp_cc_witness": {
+          "K3_3_signature_sha256": "5df95ea1d422bf97f61d1c604a8217a59dfeae3bf639a6c9125e8859d7412243",
+          "distinguishes_pair": true,
+          "stabilization_rounds": {
+            "K3_3": 2,
+            "triangular_prism": 2
+          },
+          "triangular_prism_signature_sha256": "9577fdf7d1e750a6e3727af5ab9affc8ff926c9d13b711f5c4112eedaacab321"
+        },
+        "shortest_path_khop": {
+          "K3_3_signature_sha256": "9577fdf7d1e750a6e3727af5ab9affc8ff926c9d13b711f5c4112eedaacab321",
+          "distinguishes_pair": false,
+          "stabilization_rounds": {
+            "K3_3": 1,
+            "triangular_prism": 1
+          },
+          "triangular_prism_signature_sha256": "9577fdf7d1e750a6e3727af5ab9affc8ff926c9d13b711f5c4112eedaacab321"
+        },
+        "stratified_cp": {
+          "K3_3_signature_sha256": "9577fdf7d1e750a6e3727af5ab9affc8ff926c9d13b711f5c4112eedaacab321",
+          "distinguishes_pair": false,
+          "stabilization_rounds": {
+            "K3_3": 1,
+            "triangular_prism": 1
+          },
+          "triangular_prism_signature_sha256": "9577fdf7d1e750a6e3727af5ab9affc8ff926c9d13b711f5c4112eedaacab321"
+        }
+      },
+      "pair": [
+        "triangular_prism",
+        "K3_3"
+      ],
+      "per_graph": {
+        "K3_3": {
+          "induced_cycle_count_length_3_to_6": {
+            "3": 0,
+            "4": 9,
+            "5": 0,
+            "6": 0
+          },
+          "induced_cycles": [
+            [
+              0,
+              3,
+              1,
+              4
+            ],
+            [
+              0,
+              3,
+              1,
+              5
+            ],
+            [
+              0,
+              3,
+              2,
+              4
+            ],
+            [
+              0,
+              3,
+              2,
+              5
+            ],
+            [
+              0,
+              4,
+              1,
+              5
+            ],
+            [
+              0,
+              4,
+              2,
+              5
+            ],
+            [
+              1,
+              3,
+              2,
+              4
+            ],
+            [
+              1,
+              3,
+              2,
+              5
+            ],
+            [
+              1,
+              4,
+              2,
+              5
+            ]
+          ],
+          "num_edges": 9,
+          "num_nodes": 6,
+          "total_induced_cycle_count": 9
+        },
+        "triangular_prism": {
+          "induced_cycle_count_length_3_to_6": {
+            "3": 2,
+            "4": 3,
+            "5": 0,
+            "6": 0
+          },
+          "induced_cycles": [
+            [
+              0,
+              1,
+              2
+            ],
+            [
+              3,
+              4,
+              5
+            ],
+            [
+              0,
+              1,
+              4,
+              3
+            ],
+            [
+              0,
+              2,
+              5,
+              3
+            ],
+            [
+              1,
+              2,
+              5,
+              4
+            ]
+          ],
+          "num_edges": 9,
+          "num_nodes": 6,
+          "total_induced_cycle_count": 5
+        }
+      },
+      "result_identity_sha256": "b252a5ad11e9bd41d36b5cc84b1e3ee019011a32f33a616fdd79f2f310f33b18",
+      "source_commit": "900f24c40cf2000932fc1e401ac78d63f2425f61",
+      "source_tree": "2bc0b344aecaf1afaf28222629a8dd5811843681",
+      "theory_alignment_schema_version": 1
+    },
+    "zinc": {
+      "absolute": {
+        "C": {
+          "description": "edge-cycle variant",
+          "parameters": 305669,
+          "seeds": 5,
+          "test": null,
+          "validation": {
+            "count": 5,
+            "maximum": 0.13776722621917725,
+            "mean": 0.131136584854126,
+            "median": 0.1325299596786499,
+            "minimum": 0.12190650272369384,
+            "sample_std": 0.005946406297890126
+          }
+        },
+        "E": {
+          "parameters": 72705,
+          "seeds": 5,
+          "test": null,
+          "validation": {
+            "count": 5,
+            "maximum": 0.19185493659973143,
+            "mean": 0.18827709617614746,
+            "median": 0.1880493679046631,
+            "minimum": 0.18482380962371825,
+            "sample_std": 0.0027358374839513257
+          }
+        },
+        "Full": {
+          "parameters": 506129,
+          "seeds": 10,
+          "test": {
+            "count": 10,
+            "maximum": 0.12872835159301757,
+            "mean": 0.12173821039199831,
+            "median": 0.121672598361969,
+            "minimum": 0.11440036964416504,
+            "sample_std": 0.004840267317216359
+          },
+          "validation": {
+            "count": 10,
+            "maximum": 0.15757755374908447,
+            "mean": 0.14853655309677122,
+            "median": 0.14730097484588622,
+            "minimum": 0.14066989517211914,
+            "sample_std": 0.005667300983147133
+          }
+        },
+        "Full-All-Cycle": {
+          "parameters": 506129,
+          "seeds": 5,
+          "test": {
+            "count": 5,
+            "maximum": 0.12247609710693359,
+            "mean": 0.12089079704284669,
+            "median": 0.12198457336425782,
+            "minimum": 0.11839322376251221,
+            "sample_std": 0.0019379456750211724
+          },
+          "validation": {
+            "count": 5,
+            "maximum": 0.1567675790786743,
+            "mean": 0.15300810451507568,
+            "median": 0.15337276363372804,
+            "minimum": 0.14852186393737793,
+            "sample_std": 0.0033650231174387813
+          }
+        },
+        "Full-Shuffled": {
+          "parameters": 506129,
+          "seeds": 5,
+          "test": null,
+          "validation": {
+            "count": 5,
+            "maximum": 0.18291865158081055,
+            "mean": 0.1746588453292847,
+            "median": 0.17534387302398682,
+            "minimum": 0.16852347469329834,
+            "sample_std": 0.005879841882725234
+          }
+        },
+        "P": {
+          "parameters": 273165,
+          "seeds": 10,
+          "test": {
+            "count": 10,
+            "maximum": 0.15290836048126222,
+            "mean": 0.14805584478378295,
+            "median": 0.14778815603256226,
+            "minimum": 0.14467856979370117,
+            "sample_std": 0.002454283635930747
+          },
+          "validation": {
+            "count": 10,
+            "maximum": 0.18495319652557374,
+            "mean": 0.18235482788085938,
+            "median": 0.1824977059364319,
+            "minimum": 0.17978445625305176,
+            "sample_std": 0.001901634257168004
+          }
+        }
+      },
+      "all_cycle_full": {
+        "all_original_bonds_retained": true,
+        "delta": "Full-All-Cycle minus Full",
+        "interpretation": "The evidence supports chordless witness selection and inductive bias; it does not establish efficiency superiority.",
+        "test": {
+          "confidence_interval": {
+            "confidence_level": 0.95,
+            "lower": -0.0015668216705322258,
+            "method": "paired_bootstrap_percentile",
+            "random_seed": 20260718,
+            "resamples": 100000,
+            "upper": 0.0038652450561523443
+          },
+          "favorable_delta_sign": "negative",
+          "mean_delta": 0.0013948471069335944,
+          "median_delta": 0.002439065933227541,
+          "p_value": 0.4375,
+          "reject_null": false,
+          "sample_std_delta": 0.0036027259054542777,
+          "test_method": "exact_two_sided_sign_flip_permutation",
+          "treatment_win_count": 1
+        },
+        "validation": {
+          "confidence_interval": {
+            "confidence_level": 0.95,
+            "lower": 0.0018088821411132773,
+            "method": "paired_bootstrap_percentile",
+            "random_seed": 20260718,
+            "resamples": 100000,
+            "upper": 0.009196380424499512
+          },
+          "favorable_delta_sign": "negative",
+          "mean_delta": 0.005582120513916017,
+          "median_delta": 0.0064534387588501,
+          "p_value": 0.125,
+          "reject_null": false,
+          "sample_std_delta": 0.004828056189264795,
+          "test_method": "exact_two_sided_sign_flip_permutation",
+          "treatment_win_count": 1
+        }
+      },
+      "base_c": {
+        "c_description": "edge-cycle variant",
+        "delta": "C minus E",
+        "test_evaluated": false,
+        "validation": {
+          "confidence_interval": {
+            "confidence_level": 0.95,
+            "lower": -0.061290398597717274,
+            "method": "paired_bootstrap_percentile",
+            "random_seed": 20260718,
+            "resamples": 100000,
+            "upper": -0.052990624046325686
+          },
+          "favorable_delta_sign": "negative",
+          "mean_delta": -0.05714051132202149,
+          "median_delta": -0.056002593040466314,
+          "p_value": 0.0625,
+          "reject_null": false,
+          "sample_std_delta": 0.0054103426560088924,
+          "test_method": "exact_two_sided_sign_flip_permutation",
+          "treatment_win_count": 5
+        }
+      },
+      "direction": "lower_is_better",
+      "metric": "MAE",
+      "p_full": {
+        "delta": "Full minus P",
+        "test": {
+          "confidence_interval": {
+            "confidence_level": 0.95,
+            "lower": -0.029659350204467777,
+            "method": "paired_bootstrap_percentile",
+            "random_seed": 20260718,
+            "resamples": 100000,
+            "upper": -0.022979451539516447
+          },
+          "favorable_delta_sign": "negative",
+          "mean_delta": -0.026317634391784674,
+          "median_delta": -0.026335640430450433,
+          "p_value": 0.001953125,
+          "reject_null": true,
+          "sample_std_delta": 0.005693806050252373,
+          "test_method": "exact_two_sided_sign_flip_permutation",
+          "treatment_win_count": 10
+        },
+        "validation": {
+          "confidence_interval": {
+            "confidence_level": 0.95,
+            "lower": -0.03779119129180909,
+            "method": "paired_bootstrap_percentile",
+            "random_seed": 20260717,
+            "resamples": 100000,
+            "upper": -0.029739648723602304
+          },
+          "favorable_delta_sign": "negative",
+          "mean_delta": -0.03381827478408814,
+          "median_delta": -0.034430364608764655,
+          "p_value": 0.001953125,
+          "reject_null": true,
+          "sample_std_delta": 0.006861650480704536,
+          "test_method": "exact_two_sided_sign_flip_permutation",
+          "treatment_win_count": 10
+        },
+        "validation_decision_frozen_before_test": true
+      },
+      "shuffled_full": {
+        "delta": "Full-Shuffled minus Full",
+        "test_evaluated": false,
+        "validation": {
+          "confidence_interval": {
+            "confidence_level": 0.95,
+            "lower": 0.0214627691268921,
+            "method": "paired_bootstrap_percentile",
+            "random_seed": 20260718,
+            "resamples": 100000,
+            "upper": 0.03300295352935791
+          },
+          "favorable_delta_sign": "positive_for_reference_full",
+          "mean_delta": 0.027232861328125007,
+          "median_delta": 0.023668158531188976,
+          "p_value": 0.0625,
+          "reject_null": false,
+          "sample_std_delta": 0.007500858659598317,
+          "test_method": "exact_two_sided_sign_flip_permutation",
+          "treatment_win_count": 0
+        }
+      }
+    }
+  },
+  "supplement_export_schema_version": 1,
+  "test_usage": {
+    "accepted_test_summary_files_read_by_exporter": true,
+    "all_reported_test_runs_evaluated_exactly_once": true,
+    "raw_test_result_files_read_by_exporter": false,
+    "test_metrics_used_for_validation_decisions": false
+  },
+  "title": "CSGNN current-realization experimental evidence"
+}

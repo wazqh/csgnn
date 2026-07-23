@@ -1,0 +1,235 @@
+\documentclass[10pt]{article}
+
+\usepackage[margin=0.75in]{geometry}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\newcommand{\CSGNN}{\textsc{CSGNN}}
+\newcommand{\Full}{\textsc{Full}}
+\newcommand{\AllCycle}{\textsc{Full-All-Cycle}}
+\newcommand{\Shuffled}{\textsc{Full-Shuffled}}
+
+\title{Supplementary Material:\\
+\CSGNN{} Current-Realization Experiments and Reproducibility Record}
+\author{Anonymous Submission}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This supplement records the complete accepted current-realization evidence for
+\CSGNN{}.  It separates validation decisions from one-time test evaluation, exports
+every per-seed value and completion identity, and reports observational preprocessing
+and training costs.  The neural inventory contains 56 unique runs and 97 split
+records: 56 validation records and 41 one-time test records.  The evidence comprises
+ZINC-12K P/Full and controlled variants, ogbg-molhiv P/Full, ogbg-molpcba P/Full,
+neural EXP and Graph8c summaries, deterministic finite-benchmark structural checks,
+and a theory-alignment fixture.  Every numeric table in this document is generated
+from immutable accepted summaries.
+\end{abstract}
+
+\section{Scope, notation, and reporting rules}
+
+The current molecular realization fixes exact-hop radius $K=4$, chordless-cycle
+witness radius $R=6$, and the
+\texttt{vectorized\_cycle\_segment\_v2} runtime backend.  We use E for the edge-only
+variant, P for the exact-hop path variant, C for the \emph{edge--cycle} variant, and
+Full for the combined exact-hop and dynamic cycle-token variant.  C is not a
+cycle-only network.  \Shuffled{} preserves the Full architecture while shuffling the
+node--cycle incidence assignment within the controlled protocol.  \AllCycle{} adds
+all bounded simple-cycle witnesses used by that control rather than only chordless
+witnesses.  All original graph edges and all molecular bonds are retained in every
+case; witness selection changes only auxiliary structural tokens.
+
+ZINC uses mean absolute error (MAE), for which lower is better.  MolHIV uses
+ROC-AUC and MolPCBA uses average precision (AP), for which higher is better.
+Standard deviations are sample standard deviations.  Paired deltas are always
+treatment minus reference and are defined explicitly in each comparison.  Exact
+two-sided sign-flip tests and paired bootstrap intervals are reported only when they
+exist in the frozen accepted aggregate.  The MolPCBA sample size is three, so its
+paired effects are reported descriptively without a significance claim.
+
+Validation-best checkpoints determine early stopping and model selection.  Test
+metrics never enter a validation decision.  The export reads accepted test summary
+files so that it can present test results, but it does not open raw
+\texttt{test\_result.json} files.  The inventory provides the corresponding
+test-once evidence for every tested run.
+
+\input{generated_tables.tex}
+
+\section{ZINC-12K paired experiment}
+
+The primary comparison contains ten paired seeds.  Full improves validation MAE over
+P for all ten seeds.  The mean Full-minus-P validation delta is
+$-0.03382$ with sample standard deviation $0.00686$; its accepted 95\% paired
+bootstrap interval is $[-0.03779,-0.02974]$, and the exact two-sided sign-flip
+$p$-value is $0.00195$.  This directional decision was frozen before test
+evaluation.
+
+The one-time test evaluation also favors Full in all ten paired seeds.  The
+individual validation and test values appear in
+\path{data/per_seed_results.csv}; checkpoint, completion, protocol, and source
+identities appear in \path{data/run_inventory.csv}.  The frozen test values do not
+retroactively alter the validation decision or training configuration.
+
+\section{ZINC controlled variants}
+
+\paragraph{E versus C.}
+The five-seed C-minus-E validation delta is negative for all five paired seeds, with
+mean $-0.05714$.  This establishes that the edge--cycle channel contributes in the
+current realization.  These ten runs are validation-only: no C or E test result is
+reported.
+
+\paragraph{Incidence shuffling.}
+\Shuffled{} is worse than the matched Full reference in all five validation pairs.
+The mean Shuffled-minus-Full MAE is $+0.02723$.  Because architecture size is held
+fixed while structural incidence is perturbed, this control supports the importance
+of correct structural assignment rather than mere parameter count.  It is
+validation-only.
+
+\paragraph{Chordless witnesses versus all bounded cycles.}
+The five-seed All-Cycle-minus-Full validation delta has mean $+0.00558$, so the
+chordless Full reference is better in four of five seeds.  On the frozen one-time
+test split, the mean delta is $+0.00139$, again with the chordless Full reference
+better in four of five seeds.  The test interval includes zero and the exact
+sign-flip test does not reject the null.  This evidence supports
+\emph{witness selection and inductive bias}; it does not establish efficiency
+superiority.
+
+\paragraph{Meaning of ``controls 12/12.''}
+This historical launcher status is not a count of test results and not the full
+current control inventory.  It refers exactly to twelve validation completions in
+the second follow-up launch: E seeds 3--4, C seeds 3--4, \Shuffled{} seeds 0--4, and
+\AllCycle{} seeds 0--2.  After including the earlier E/C seeds 0--2 and the
+All-Cycle extension seeds 3--4, the current ZINC control inventory contains twenty
+unique control runs.  E/C and Shuffled remain validation-only; All-Cycle has five
+one-time test evaluations.
+
+\section{OGB molecular datasets}
+
+\subsection{ogbg-molhiv sanity result}
+
+The official OGB split and evaluator, disjoint split partition, missing-label mask,
+paired seeds, source/configuration identities, and validation-best checkpoint
+selection were checked.  Each test score comes from the corresponding
+validation-best checkpoint and was evaluated exactly once.  No implementation defect
+was found.
+
+Full has a positive mean validation delta and wins four of five validation seeds.
+On test, however, Full wins two of five seeds; the mean Full-minus-P ROC-AUC delta is
+small, the paired interval crosses zero, and the exact test does not reject the null.
+Accordingly, the current realization has no statistically reliable MolHIV test
+advantage.
+
+\subsection{ogbg-molpcba large-scale result}
+
+MolPCBA uses the official OGB scaffold train/validation/test split, the official OGB
+AP evaluator, 128 tasks, and a not-NaN missing-label mask.  All three P/Full pairs
+were selected by validation AP and tested once.  Full shows a small positive mean
+improvement over P on validation and test AP and wins two of three paired seeds on
+both splits.  Given $n=3$, this is descriptive large-scale evidence rather than a
+statistically reliable advantage.
+
+Before full training, CPU parsing verified all 437,929 graphs, the 128-task label
+shape, official split cardinalities, and missing labels.  A real one-batch GPU smoke
+for P and Full verified finite predictions, loss, and gradients without constructing
+an optimizer, scheduler, checkpoint, or test loader.  The separate 4,160-graph
+scalability probe had zero failures and generated no predictive result.
+
+The structural cache covers 437,929 graphs.  It contains 101,719,726 exact-hop
+pairs, 1,361,715 chordless-cycle tokens, and 7,787,701 node--cycle incidences.  The
+measured build time is 705.1 seconds and the cache occupies 3,441,119,232 bytes.
+The official archive identity, structural semantic identity, cache identity, and
+per-run source/protocol identities are preserved in the machine-readable manifests.
+
+\section{Cost evidence and interpretation}
+
+Cost measurements include structural compilation/cache size, pooled epoch wall
+time, maximum peak allocated GPU memory, test inference time when present, and total
+run wall time.  These values were collected during the real sequential runs on a
+shared machine.  Historical periods may include contention; the table therefore
+labels them observational rather than treating them as isolated microbenchmarks.
+
+For the ZINC chordless and all-cycle comparison, token and incidence counts are
+nearly equal in this bounded configuration, and the observed All-Cycle epoch time is
+not lower.  The correct claim is therefore selection of structural witnesses and a
+different inductive bias, not a general efficiency advantage.  The complete cost
+objects, including provenance paths and distribution statistics, are in
+\path{data/experiment_summary.json}.
+
+\section{Structural and synthetic realization checks}
+
+The accepted deterministic finite-benchmark suite covers EXP, Graph8c, and SR25.
+At $K=4,R=6$, the combined stratified exact-hop and chordless-witness realization
+eliminates the reported non-isomorphic collisions in the accepted rows.  These are
+deterministic structural realization checks, not trained predictive benchmark
+scores.
+
+The full neural synthetic summaries contain five runs each for EXP and Graph8c.
+EXP has zero failures and zero indistinguishable pairs in all five runs.  The Graph8c
+failure rate is approximately $9.32\times10^{-7}$ with a mean of 57.6
+indistinguishable pairs under the recorded threshold.  No accepted full neural SR25
+production summary exists in the current realization, so this supplement makes no
+such claim.
+
+The triangular-prism versus $K_{3,3}$ fixture aligns the implementation with the
+structural argument.  The exact-hop P realization does not distinguish the regular
+pair, whereas Full does.  The prism has two induced triangles and three induced
+four-cycles; $K_{3,3}$ has nine induced four-cycles.  This is a deterministic
+realization check and is not presented as an empirical SPD-KGNN or KP-GNN baseline.
+
+\section{Molecular witness case study}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.84\linewidth]{figures/naphthalene_chordless.pdf}
+  \caption{Naphthalene witness selection. Every original molecular bond is retained.
+  The two chordless six-membered rings are selected as auxiliary witnesses. The outer
+  ten-member perimeter is a chorded super-cycle and is not added as an extra
+  structural token. \CSGNN{} prunes auxiliary witnesses, not chemical bonds.}
+  \label{fig:naphthalene}
+\end{figure}
+
+\section{Canonical inventory and provenance}
+
+The canonical inventory is row-oriented by run and split.  It records dataset,
+comparison, split, seed, implementation variant, presentation name, metric value,
+paired delta when applicable, completion state, completion record, best checkpoint
+and SHA-256, checkpoint/run identities, best and completed epochs, test-once
+evidence, protocol identity, and source commit/tree.  Repeated validation and test
+rows refer to the same run key and checkpoint.
+
+The machine-readable package consists of:
+\begin{itemize}
+  \item \path{data/experiment_summary.json}: aggregate results, costs, scope, and
+        claim interpretation;
+  \item \path{data/per_seed_results.csv}: all 97 per-split metric rows;
+  \item \path{data/run_inventory.csv}: completion and provenance inventory;
+  \item \path{data/provenance_manifest.json}: every consumed input and generated data
+        file with SHA-256 and size; and
+  \item \path{source_manifest.sha256}: line-oriented verification manifest.
+\end{itemize}
+
+The exporter checks checkpoint bytes against recorded hashes without deserializing
+checkpoint contents.  It does not rewrite any accepted artifact.  Re-running the
+exporter with \texttt{--verify} recomputes the inventory and numeric outputs and
+fails if a generated file is stale.
+
+\section{Boundaries of the current evidence}
+
+No current-realization empirical result is claimed for SPD-KGNN, full KP-GNN, or a
+modern external cycle-aware baseline, because those implementations were not run
+under this controlled protocol.  A parameter-widened P control is also absent.
+These absences are explicit rather than being filled with historical or
+non-comparable values.  Single-point breadth results outside the canonical
+current-realization inventory are not used as multi-seed evidence here.
+
+\end{document}
