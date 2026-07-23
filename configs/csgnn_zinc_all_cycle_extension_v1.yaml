@@ -1,0 +1,90 @@
+protocol_schema:
+  name: csgnn_zinc_all_cycle_extension_v1
+  version: 1
+  scope: exact_all_cycle_seeds_3_4_and_five_seed_test_once
+protocol_name: csgnn_zinc_all_cycle_extension_v1
+runtime_backend: vectorized_cycle_segment_v2
+
+source_lineage:
+  preparation_parent_commit: 7dddb036e4d559fd34db326aea0277f10d00d81e
+  preparation_parent_tree: dc39bc41be0cc6d04462a392550130571cb8e4f7
+  followup_protocol_path: configs/csgnn_scientific_followup_v1.yaml
+  followup_protocol_sha256: fba87a9c8d754281f64d504a153486ce792ef92d82f66f267c1f5c0850e44918
+  three_seed_control_summary_path: results/zinc/scientific_followup_v1_k4_r6/control_validation_summary.json
+  three_seed_control_summary_sha256: ca1ece823ad051eddc80a87d92d00f6aaa2c552d5fd55c7dd96f265a23e08480
+  ten_seed_validation_summary_path: results/zinc/scientific_recovery_v1_k4_r6/ten_seed_validation_summary.json
+  ten_seed_validation_summary_sha256: a37f9f3fee56c1b9801309c31d8b43d4b4973d29d121573b21cc523546f841fe
+  ten_seed_test_summary_path: results/zinc/scientific_recovery_v1_k4_r6/ten_seed_test_summary.json
+  ten_seed_test_summary_sha256: e51ef032a8f781130d29623d138aad76988705d5df93c241467fc22e0828a92d
+  neural_csgnn_v1_sha256: 5f93ba73c2b4ab0b738f3cd662fd8fd9e88fb65f9e563e4f1b9dc3259b5b394f
+  neural_batch_v4_sha256: 9aefa66ef69eaea27d25952d3f92c5aa94838627cd2270fcc55e46c2c2555999
+
+zinc:
+  dataset: ZINC-12K
+  official_split_counts: {train: 10000, validation: 1000, test: 1000}
+  K: 4
+  R: 6
+  accepted_cache:
+    root_digest: d0147d285a458653dbd1c044096c8c168d8383357655cc8e63f07b1f8c4b0f47
+    collection_integrity: f4621e37ac119e22c65ec31f22ee5a09b58c55d905a2a1ce78f55f55b01b859f
+    structural_semantic_sha256: c1c6f25961fdc7059e13b31a2616b6fe282e064a493a500f7e369880063e6bb4
+  model_contract:
+    hidden_dim: 64
+    num_layers: 4
+    K: 4
+    R: 6
+    dropout: 0.0
+    readout: sum
+    path_gate_init: 0.1
+    cycle_gate_init: 0.1
+    prediction_head: [64, 64, 1]
+    prediction_head_activation: GELU
+  training_contract:
+    optimizer: Adam
+    learning_rate: 0.001
+    weight_decay: 0.0
+    loss: L1
+    batch_size: 128
+    max_epochs: 300
+    patience: 50
+    min_delta: 0.0
+    gradient_clip_norm: 5.0
+    scheduler: none
+    dtype: float32
+    AMP: false
+    target_normalization: none
+    num_workers: 0
+    pin_memory: false
+  variant: full_all_bounded_cycles
+  model_variant: full_csgnn_geodesic_cc
+  all_cycle_policy: canonical_all_undirected_simple_cycles_length_3_to_R_v1
+  all_original_bonds_retained: true
+  existing_validation_seeds: [0, 1, 2]
+  extension_validation_seeds: [3, 4]
+  five_seed_test_once_seeds: [0, 1, 2, 3, 4]
+  existing_result_root: results/zinc/scientific_followup_v1_k4_r6
+  existing_checkpoint_root: checkpoints/zinc/scientific_followup_v1_k4_r6
+  existing_log_root: logs/zinc/scientific_followup_v1_k4_r6
+  extension_result_root: results/zinc/all_cycle_extension_v1_k4_r6
+  extension_checkpoint_root: checkpoints/zinc/all_cycle_extension_v1_k4_r6
+  extension_log_root: logs/zinc/all_cycle_extension_v1_k4_r6
+  train_validation_cache_root: cache/csgnn/zinc_all_cycle_control_v1_k4_r6
+  train_validation_cache_manifest_sha256: b6bf2fd1eba797c9a4d313b4e705a1a76442f132d457d0fe145c43e7914ee36b
+  train_validation_cache_collection_identity: 772ed731c5c3d45a9522b548f045f490aef13e5c9679634da53fc348b7397390
+  test_cache_root: cache/csgnn/zinc_all_cycle_test_extension_v1_k4_r6
+  frozen_five_seed_validation_summary: results/zinc/all_cycle_extension_v1_k4_r6/five_seed_validation_summary.json
+  final_five_seed_summary: results/zinc/all_cycle_extension_v1_k4_r6/five_seed_validation_test_cost_summary.json
+  validation_only_before_manual_test: true
+  test_evaluation_count_per_run: 1
+  automatic_retry: false
+  automatic_resume: false
+
+statistics:
+  delta_definition: all_cycle_minus_full
+  lower_is_better: true
+  confidence_interval_method: paired_bootstrap_percentile
+  confidence_level: 0.95
+  bootstrap_resamples: 100000
+  bootstrap_seed: 20260718
+  paired_test: exact_two_sided_sign_flip_permutation
+  paired_test_alpha: 0.05
