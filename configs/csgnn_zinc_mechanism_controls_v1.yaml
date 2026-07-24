@@ -1,0 +1,146 @@
+protocol_schema:
+  name: csgnn_zinc_mechanism_controls_v1
+  version: 1
+  phase: AAAI-ZINC-MECHANISM-CONTROLS
+  dataset: ZINC-12K
+protocol_name: csgnn_zinc_mechanism_controls_v1
+runtime_backend: vectorized_cycle_segment_v2
+
+source_lineage:
+  preparation_parent_commit: 651bf9a5dd9e78315f12a8d3c23bf9c0073a4bc0
+  preparation_parent_tree: 71a04a330ef48cda50a62124a95448e593cabfb4
+  frozen_full_validation_summary_path: results/zinc/scientific_recovery_v1_k4_r6/ten_seed_validation_summary.json
+  frozen_full_validation_summary_sha256: a37f9f3fee56c1b9801309c31d8b43d4b4973d29d121573b21cc523546f841fe
+  frozen_p_full_checkpoint_root: checkpoints/zinc/scientific_recovery_v1_k4_r6
+
+accepted_dataset:
+  dataset_id: ZINC-12K
+  dataset_source_digest: 0e82a286a8b30212a8e6ae76c762e041cc17e7c5cc4132d9132793f8145a300f
+  split_counts: {train: 10000, validation: 1000, test: 1000}
+
+accepted_structure_cache:
+  selected_K: 4
+  selected_R: 6
+  structural_semantic_sha256: c1c6f25961fdc7059e13b31a2616b6fe282e064a493a500f7e369880063e6bb4
+  cache_collection_integrity_sha256: f4621e37ac119e22c65ec31f22ee5a09b58c55d905a2a1ce78f55f55b01b859f
+  cache_root_content_digest: d0147d285a458653dbd1c044096c8c168d8383357655cc8e63f07b1f8c4b0f47
+  artifact_count: 12000
+  cycle_source: existing_bounded_induced_cycle_witness_incidence
+  new_cycle_enumeration_allowed: false
+
+model_contract:
+  hidden_dim: 64
+  num_layers: 4
+  K: 4
+  R: 6
+  dropout: 0.0
+  readout: sum
+  path_gate_init: 0.1
+  cycle_gate_init: 0.1
+  prediction_head: [64, 64, 1]
+  prediction_head_activation: GELU
+
+training_contract:
+  optimizer: Adam
+  learning_rate: 0.001
+  weight_decay: 0.0
+  loss: L1
+  batch_size: 128
+  max_epochs: 300
+  patience: 50
+  min_delta: 0.0
+  gradient_clip_norm: 5.0
+  scheduler: none
+  dtype: float32
+  AMP: false
+  target_normalization: none
+  num_workers: 0
+  pin_memory: false
+
+controls:
+  variants:
+    p_wide: hop_gine_geodesic_wide
+    static: hop_gine_geodesic_static_cycle_counts
+    reference_full: full_csgnn_geodesic_cc
+    reference_p: hop_gine_geodesic
+  initial_run_matrix:
+    - [hop_gine_geodesic_wide, 0]
+    - [hop_gine_geodesic_static_cycle_counts, 0]
+    - [hop_gine_geodesic_wide, 1]
+    - [hop_gine_geodesic_static_cycle_counts, 1]
+    - [hop_gine_geodesic_wide, 2]
+    - [hop_gine_geodesic_static_cycle_counts, 2]
+    - [hop_gine_geodesic_wide, 3]
+    - [hop_gine_geodesic_static_cycle_counts, 3]
+    - [hop_gine_geodesic_wide, 4]
+    - [hop_gine_geodesic_static_cycle_counts, 4]
+  conditional_p_wide_expansion_matrix:
+    - [hop_gine_geodesic_wide, 5]
+    - [hop_gine_geodesic_wide, 6]
+    - [hop_gine_geodesic_wide, 7]
+    - [hop_gine_geodesic_wide, 8]
+    - [hop_gine_geodesic_wide, 9]
+  p_wide:
+    path_mlp_hidden_dim: 278
+    hidden_dim: 64
+    num_layers: 4
+    cycle_channel_enabled: false
+    static_cycle_input_enabled: false
+    target_full_parameter_count: 506129
+    expected_parameter_count: 505365
+    maximum_relative_parameter_gap: 0.01
+  static:
+    cycle_lengths: [3, 4, 5, 6]
+    raw_feature_definition: per_node_induced_cycle_incidence_count_by_length
+    cycle_mlp_shape: [4, 128, 64]
+    input_fusion_shape: [128, 64]
+    injection: once_before_first_backbone_layer
+    core_variant: hop_gine_geodesic
+    dynamic_cycle_channel_enabled: false
+    independent_cycle_tokens_enabled: false
+
+execution_contract:
+  result_root: results/zinc/mechanism_controls_v1_k4_r6
+  checkpoint_root: checkpoints/zinc/mechanism_controls_v1_k4_r6
+  log_root: logs/zinc/mechanism_controls_v1_k4_r6
+  driver_log_root: logs/zinc/mechanism_controls_v1_k4_r6/drivers
+  physical_gpu_index: 0
+  logical_device: cuda:0
+  validation_only: true
+  test_loader_forbidden_during_training: true
+  best_checkpoint_selection: minimum_complete_validation_mae
+  checkpoint_rule_identical_to_full: true
+  automatic_retry: false
+  automatic_resume: false
+  sequential_runs_only: true
+
+decision_contract:
+  delta_definition: control_validation_mae_minus_full_validation_mae
+  favorable_to_full: delta_greater_than_zero
+  p_wide_initial_seeds: [0, 1, 2, 3, 4]
+  static_initial_seeds: [0, 1, 2, 3, 4]
+  p_wide_expansion_rule: full_wins_all_five_initial_seeds
+  conditional_p_wide_expansion_seeds: [5, 6, 7, 8, 9]
+  p_wide_five_seed_gate_output: results/zinc/mechanism_controls_v1_k4_r6/p_wide_five_seed_gate.json
+  five_seed_output: results/zinc/mechanism_controls_v1_k4_r6/five_seed_summary.json
+  ten_seed_output: results/zinc/mechanism_controls_v1_k4_r6/ten_seed_p_wide_summary.json
+
+posthoc_cycle_analysis:
+  source_variants: [hop_gine_geodesic, full_csgnn_geodesic_cc]
+  seeds: [0, 1, 2, 3, 4]
+  split: test
+  checkpoint_rule: existing_validation_best
+  second_inference_status: explicitly_authorized_posthoc_prediction_export
+  modifies_source_run_directories: false
+  output_root: results/zinc/mechanism_controls_v1_k4_r6/cycle_bucket_analysis
+  primary_buckets:
+    acyclic: zero_bounded_induced_cycle_witnesses
+    single_cycle: exactly_one_bounded_induced_cycle_witness
+    multi_cycle: multiple_witnesses_and_no_shared_node
+    overlapping_cycle: at_least_one_node_in_multiple_witnesses
+  delta_definition: absolute_error_P_minus_absolute_error_Full
+  required_features:
+    - induced_cycle_count
+    - maximum_induced_cycle_length
+    - mean_node_cycle_participation
+    - multi_cycle_node_count

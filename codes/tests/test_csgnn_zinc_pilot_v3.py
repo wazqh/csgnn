@@ -99,7 +99,10 @@ def _tmp(name: str) -> Path:
 def test_absent_run_allows_train() -> None:
     root = _tmp("absent"); identity = canonical_run_identity_v3("base_gine", 0, "contract_smoke"); assert classify_existing_run_v3(root / "run", root / "ckpt", root / "log", identity)["state"] == "absent"
 def test_orphan_test_result_rejects() -> None:
-    root = _tmp("orphan"); run = root / "run"; run.mkdir(); atomic_json_write_v3(run / "test_result.json", {"schema_version": 3}); identity = canonical_run_identity_v3("base_gine", 0, "contract_smoke"); assert classify_existing_run_v3(run, root / "ckpt", root / "log", identity)["state"] == "orphan_test_result"
+    root = _tmp("orphan"); run = root / "run"; run.mkdir(); atomic_json_write_v3(run / "test_result.json", {"schema_version": 3}); identity = canonical_run_identity_v3("base_gine", 0, "contract_smoke")
+    state = classify_existing_run_v3(run, root / "ckpt", root / "log", identity)
+    assert state["state"] == "post_test_incomplete_nonresumable"
+    assert state["failures"] == ["test_evidence_without_valid_completion"]
 def test_plain_train_rejects_partial_run() -> None:
     root = _tmp("partial"); run = root / "run"; run.mkdir(); atomic_json_write_v3(run / "run_config.json", {"schema_version": 3}); identity = canonical_run_identity_v3("base_gine", 0, "contract_smoke"); assert classify_existing_run_v3(run, root / "ckpt", root / "log", identity)["state"] == "partial_nonresumable"
 def test_malformed_status_ok_rejected_structurally() -> None:

@@ -48,6 +48,68 @@ def move_zinc_regression_batch_v1(batch: ZINCRegressionBatchV1, device: torch.de
     )
 
 
+def node_induced_cycle_counts_by_length_v1(
+    batch: CSGNNBatchV4,
+    lengths: Sequence[int],
+) -> torch.Tensor:
+    ordered_lengths = tuple(int(length) for length in lengths)
+    if not ordered_lengths or len(set(ordered_lengths)) != len(ordered_lengths):
+        raise ValueError("static cycle lengths must be nonempty and unique")
+    counts = torch.zeros(
+        (int(batch.node_hidden.size(0)), len(ordered_lengths)),
+        dtype=batch.node_hidden.dtype,
+        device=batch.node_hidden.device,
+    )
+    if batch.cycle_incidence_cycle_ids.numel() == 0:
+        return counts
+    incidence_lengths = batch.cycle_lengths.index_select(0, batch.cycle_incidence_cycle_ids)
+    for column, length in enumerate(ordered_lengths):
+        nodes = batch.cycle_incidence_node_ids[incidence_lengths == length]
+        if nodes.numel():
+            counts[:, column] = torch.bincount(
+                nodes,
+                minlength=int(batch.node_hidden.size(0)),
+            ).to(dtype=batch.node_hidden.dtype)
+    return counts
+
+
+class StaticCycleCountInputV1(nn.Module):
+    def __init__(
+        self,
+        hidden_dim: int,
+        cycle_lengths: Sequence[int],
+        *,
+        mlp_hidden_dim: int,
+    ):
+        super().__init__()
+        self.hidden_dim = int(hidden_dim)
+        self.cycle_lengths = tuple(int(length) for length in cycle_lengths)
+        self.mlp_hidden_dim = int(mlp_hidden_dim)
+        if self.mlp_hidden_dim <= 0:
+            raise ValueError("static cycle MLP hidden dimension must be positive")
+        self.cycle_mlp = nn.Sequential(
+            nn.Linear(len(self.cycle_lengths), self.mlp_hidden_dim),
+            nn.GELU(),
+            nn.Linear(self.mlp_hidden_dim, self.hidden_dim),
+            nn.LayerNorm(self.hidden_dim),
+        )
+        self.input_fusion = nn.Sequential(
+            nn.Linear(2 * self.hidden_dim, self.hidden_dim),
+            nn.GELU(),
+            nn.LayerNorm(self.hidden_dim),
+        )
+        self.last_cycle_counts: torch.Tensor | None = None
+        self.last_static_embedding: torch.Tensor | None = None
+
+    def forward(self, node_hidden: torch.Tensor, batch: CSGNNBatchV4) -> torch.Tensor:
+        counts = node_induced_cycle_counts_by_length_v1(batch, self.cycle_lengths)
+        static_embedding = self.cycle_mlp(counts)
+        fused = node_hidden + self.input_fusion(torch.cat((node_hidden, static_embedding), dim=1))
+        self.last_cycle_counts = counts
+        self.last_static_embedding = static_embedding
+        return fused
+
+
 class ZINCCSGNNRegressorV1(nn.Module):
     def __init__(
         self,
@@ -61,14 +123,30 @@ class ZINCCSGNNRegressorV1(nn.Module):
         dropout: float = 0.0,
         readout: str = "sum",
         encoder_seed: int = 0,
+        core_variant: str | None = None,
+        static_cycle_lengths: Sequence[int] | None = None,
+        static_cycle_mlp_hidden_dim: int | None = None,
     ):
         super().__init__()
         self.variant = variant
+        self.core_variant = variant if core_variant is None else core_variant
         self.hidden_dim = int(hidden_dim)
         self.node_encoder = ZINCNodeCategoricalEncoderV2(schema, hidden_dim=hidden_dim, seed=encoder_seed)
         self.edge_encoder = ZINCEdgeCategoricalEncoderV2(schema, hidden_dim=hidden_dim, seed=encoder_seed + 104729)
+        if static_cycle_lengths is None:
+            if static_cycle_mlp_hidden_dim is not None:
+                raise ValueError("static cycle MLP width requires static cycle lengths")
+            self.static_cycle_input = None
+        else:
+            if static_cycle_mlp_hidden_dim is None:
+                raise ValueError("static cycle lengths require an MLP hidden dimension")
+            self.static_cycle_input = StaticCycleCountInputV1(
+                hidden_dim,
+                static_cycle_lengths,
+                mlp_hidden_dim=static_cycle_mlp_hidden_dim,
+            )
         self.core = build_csgnn_core_v1(
-            variant,
+            self.core_variant,
             hidden_dim=hidden_dim,
             num_layers=num_layers,
             K=K,
@@ -89,6 +167,18 @@ class ZINCCSGNNRegressorV1(nn.Module):
             "shared_prediction_head": True,
             "runtime_backend_identity": dict(RUNTIME_BACKEND_IDENTITY_V2),
         }
+        if self.static_cycle_input is not None:
+            self.model_profile["static_cycle_input"] = {
+                "cycle_lengths": list(self.static_cycle_input.cycle_lengths),
+                "mlp_shape": [
+                    len(self.static_cycle_input.cycle_lengths),
+                    self.static_cycle_input.mlp_hidden_dim,
+                    int(hidden_dim),
+                ],
+                "fusion_shape": [2 * int(hidden_dim), int(hidden_dim)],
+                "injection": "once_before_first_backbone_layer",
+                "dynamic_cycle_channel": False,
+            }
 
     def forward(self, batch: ZINCRegressionBatchV1, *, return_diagnostics: bool | None = None, diagnostic_level: str = "none") -> ZINCRegressionOutputV1:
         device = next(self.parameters()).device
@@ -97,12 +187,29 @@ class ZINCCSGNNRegressorV1(nn.Module):
             raise ValueError("move the complete ZINC runtime batch once before forward")
         node_hidden = self.node_encoder(batch.node_categorical)
         edge_hidden = self.edge_encoder(batch.edge_categorical)
+        if self.static_cycle_input is not None:
+            node_hidden = self.static_cycle_input(node_hidden, batch.csgnn_batch)
         csgnn_batch = _replace_batch_hidden(batch.csgnn_batch, node_hidden, edge_hidden)
         core_out = self.core(csgnn_batch, return_diagnostics=return_diagnostics, diagnostic_level=diagnostic_level)
         prediction = self.regression_head(core_out.graph_embeddings).reshape(-1)
         if prediction.shape != (int(batch.targets.numel()),):
             raise ValueError("prediction shape must be [B]")
-        return ZINCRegressionOutputV1(prediction=prediction, graph_embedding=core_out.graph_embeddings, diagnostics=core_out.diagnostics)
+        diagnostics = dict(core_out.diagnostics)
+        if diagnostics and self.static_cycle_input is not None:
+            counts = self.static_cycle_input.last_cycle_counts
+            diagnostics.update({
+                "static_cycle_lengths": self.static_cycle_input.cycle_lengths,
+                "static_cycle_count_sum": (
+                    float(counts.sum().detach().cpu().item()) if counts is not None else 0.0
+                ),
+                "static_cycle_injection": "once_before_first_backbone_layer",
+                "dynamic_cycle_channel": False,
+            })
+        return ZINCRegressionOutputV1(
+            prediction=prediction,
+            graph_embedding=core_out.graph_embeddings,
+            diagnostics=diagnostics,
+        )
 
 
 def build_zinc_regression_batch_v1(

@@ -238,11 +238,26 @@ def test_16_fresh_roots_required() -> None:
 
 
 def test_17_train_mode_reaches_actual_lifecycle() -> None:
-    names = ("tracked_worktree_clean_v3", "verify_cache_digest_unchanged_v3", "prepare_real_data_v3", "_schema", "build_paired_models_v3", "run_production_lifecycle_v3")
+    names = (
+        "SCIENTIFIC_RECOVERY_RESULT_ROOT",
+        "SCIENTIFIC_RECOVERY_CHECKPOINT_ROOT",
+        "SCIENTIFIC_RECOVERY_LOG_ROOT",
+        "tracked_worktree_clean_v3",
+        "verify_cache_digest_unchanged_v3",
+        "prepare_real_data_v3",
+        "_schema",
+        "build_paired_models_v3",
+        "run_production_lifecycle_v3",
+    )
     saved = {name: getattr(runner, name) for name in names}; called: dict[str, Any] = {}
     old_env = os.environ.get("CUDA_VISIBLE_DEVICES"); os.environ["CUDA_VISIBLE_DEVICES"] = "0"
     model = torch.nn.Linear(1, 1)
+    root = _tmp("train_lifecycle")
+    result_root, checkpoint_root, log_root = root / "results", root / "checkpoints", root / "logs"
     try:
+        runner.SCIENTIFIC_RECOVERY_RESULT_ROOT = result_root
+        runner.SCIENTIFIC_RECOVERY_CHECKPOINT_ROOT = checkpoint_root
+        runner.SCIENTIFIC_RECOVERY_LOG_ROOT = log_root
         runner.tracked_worktree_clean_v3 = lambda: True
         runner.verify_cache_digest_unchanged_v3 = lambda: "digest"
         runner.prepare_real_data_v3 = lambda **kwargs: object()
@@ -250,7 +265,10 @@ def test_17_train_mode_reaches_actual_lifecycle() -> None:
         runner.build_paired_models_v3 = lambda schema, seed, variants: ({P_VARIANT: model, FULL_VARIANT: torch.nn.Linear(1, 1)}, {"seed": seed})
         def lifecycle(**kwargs): called.update(kwargs); return {"status": "reached"}
         runner.run_production_lifecycle_v3 = lifecycle
-        report = runner.train(_args(), resume=False)
+        report = runner.train(
+            _args(result_root=result_root, checkpoint_root=checkpoint_root, log_root=log_root),
+            resume=False,
+        )
         assert report["status"] == "reached" and called["identity"]["protocol_sha256"] == file_sha256_v3(PROTOCOL)
     finally:
         for name, value in saved.items(): setattr(runner, name, value)
