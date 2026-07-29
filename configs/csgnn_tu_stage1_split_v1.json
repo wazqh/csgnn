@@ -1,0 +1,92 @@
+{
+  "schema": {
+    "name": "csgnn_tu_stage1_split",
+    "version": 1
+  },
+  "protocol_payload_sha256": "c569003f19c053faec2d7e7621a4c2ce28e6fdfbfa99cf2eccc1da8eba965d4f",
+  "frozen_stage0": {
+    "freeze_path": "configs/csgnn_tu_stage0_evidence_freeze_v1.json",
+    "freeze_file_sha256": "4add48fc0369ffa370fc12765e6157277df81e6500630e7f805cc7bb17c24d5e",
+    "freeze_payload_sha256": "3d0fbaaa469914c628aae98e435deefea5b11f04dc3be5b0d3d18e56858c9e03",
+    "mutation_allowed": false
+  },
+  "prior_stage": {
+    "first43_self_audit": {
+      "path": "results/tu_stage1/stage0_resource_analysis/first43_self_audit.json",
+      "file_sha256": "e09112fc76e5b26de6faf658f4b804d8c185b99a38f65b78c8233fa529df71c7",
+      "audit_identity_sha256": "021ef627db652903ca56050491c2aa3647e8f96c6bf34980d34f5bebc15e7312",
+      "required_status": "valid"
+    },
+    "compact_storage_self_audit": {
+      "path": "results/tu_stage1/stage0_resource_analysis/compact_storage_self_audit.json",
+      "file_sha256": "448ef6b627d7dd85af5ce224acfac1ee486ad43e2d91f1f416129df9d6d56ab7",
+      "audit_identity_sha256": "3ccfe129b21a4bfe614262fb1d765b783f6b4309f683c4f95c72f63568559578",
+      "required_status": "valid"
+    }
+  },
+  "datasets": {
+    "root": "datasets/TUDataset",
+    "order": [
+      "IMDB-BINARY",
+      "IMDB-MULTI"
+    ],
+    "expected_graph_counts": {
+      "IMDB-BINARY": 1000,
+      "IMDB-MULTI": 1500
+    },
+    "expected_raw_label_distributions": {
+      "IMDB-BINARY": {
+        "0": 500,
+        "1": 500
+      },
+      "IMDB-MULTI": {
+        "1": 500,
+        "2": 500,
+        "3": 500
+      }
+    },
+    "class_mapping_rule": "sorted_raw_labels_to_zero_based_contiguous"
+  },
+  "split_contract": {
+    "algorithm": "sha256_ranked_class_stratified_nested_10fold_v1",
+    "outer_folds": 10,
+    "split_seed": 20260728,
+    "outer_assignment": "within_each_class_sha256_rank_then_position_modulo_10",
+    "inner_validation_fraction": {
+      "numerator": 1,
+      "denominator": 10
+    },
+    "inner_assignment": "within_outer_train_class_sha256_rank_then_take_exact_fraction",
+    "serialized_index_order": "ascending_graph_index",
+    "folds_regenerated_per_variant": false,
+    "folds_regenerated_per_initialization_seed": false,
+    "failed_seed_replacement": false,
+    "test_fold_access_before_checkpoint_freeze_allowed": false,
+    "test_metric_in_checkpoint_selection_allowed": false
+  },
+  "topology_audit": {
+    "input": "raw_TU_A_and_graph_indicator_files",
+    "projection": "simple_undirected_without_self_loops",
+    "canonical_payload": "num_nodes_and_sorted_undirected_edge_pairs",
+    "required_stage0_selected100_digest_match": true,
+    "required_stage0_exact_all_prefix43_digest_match": true,
+    "full_dataset_topology_records_sha256_required": true
+  },
+  "outputs": {
+    "root": "results/tu_stage1/splits",
+    "split_artifact": "tud_10fold_stratified_v1.json",
+    "completion_receipt": "split_completion_receipt.json",
+    "self_audit": "split_self_audit.json"
+  },
+  "automatic_continuation": {
+    "stage_boundaries_are_audit_checkpoints": true,
+    "human_approval_required_after_pass": false,
+    "continue_only_if_self_audit_passes": true
+  },
+  "execution_boundary": {
+    "exact_all_preprocessing_resumed": false,
+    "training_executed": false,
+    "cuda_invoked": false,
+    "dataset_download_allowed": false
+  }
+}

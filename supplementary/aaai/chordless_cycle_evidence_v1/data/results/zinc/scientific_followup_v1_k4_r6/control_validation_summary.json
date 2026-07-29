@@ -1,0 +1,373 @@
+{
+  "K": 4,
+  "R": 6,
+  "aggregation_identity_sha256": "bbbbb5a4362b5a23c15b998b5cd6dde73dd27b44ab40aea379b1b1b3f360a782",
+  "all_bonds_statement": "All original molecular bonds are retained; witness selection changes only the auxiliary structural channel.",
+  "all_original_bonds_retained": true,
+  "base_vs_c": {
+    "lower_is_better": true,
+    "name": "Base_vs_C_five_seed_ablation",
+    "paired_summary": {
+      "count": 5,
+      "mean_delta": -0.05714051132202149,
+      "median_delta": -0.056002593040466314,
+      "negative_delta_count": 5,
+      "paired_cohen_dz": -10.56134795058858,
+      "paired_confidence_interval": {
+        "confidence_level": 0.95,
+        "lower": -0.061290398597717274,
+        "method": "paired_bootstrap_percentile",
+        "random_seed": 20260718,
+        "resamples": 100000,
+        "upper": -0.052990624046325686
+      },
+      "paired_test": {
+        "alpha": 0.05,
+        "extreme_count": 2,
+        "method": "exact_two_sided_sign_flip_permutation",
+        "p_value": 0.0625,
+        "permutations": 32,
+        "reject_null": false,
+        "significance_claim_allowed": true
+      },
+      "positive_delta_count": 0,
+      "sample_std_delta": 0.0054103426560088924,
+      "standard_error_delta": 0.0024195787920805287,
+      "tie_count": 0
+    },
+    "per_seed": [
+      {
+        "delta_treatment_minus_reference": -0.06230739307403563,
+        "reference_validation_mae": 0.19185493659973143,
+        "seed": 0,
+        "treatment_validation_mae": 0.1295475435256958
+      },
+      {
+        "delta_treatment_minus_reference": -0.05028214168548584,
+        "reference_validation_mae": 0.1880493679046631,
+        "seed": 1,
+        "treatment_validation_mae": 0.13776722621917725
+      },
+      {
+        "delta_treatment_minus_reference": -0.06291730690002441,
+        "reference_validation_mae": 0.18482380962371825,
+        "seed": 2,
+        "treatment_validation_mae": 0.12190650272369384
+      },
+      {
+        "delta_treatment_minus_reference": -0.05419312191009523,
+        "reference_validation_mae": 0.18672308158874512,
+        "seed": 3,
+        "treatment_validation_mae": 0.1325299596786499
+      },
+      {
+        "delta_treatment_minus_reference": -0.056002593040466314,
+        "reference_validation_mae": 0.1899342851638794,
+        "seed": 4,
+        "treatment_validation_mae": 0.13393169212341308
+      }
+    ],
+    "reference": "base_gine",
+    "reference_summary": {
+      "count": 5,
+      "maximum": 0.19185493659973143,
+      "mean": 0.18827709617614746,
+      "median": 0.1880493679046631,
+      "minimum": 0.18482380962371825,
+      "sample_std": 0.0027358374839513257
+    },
+    "treatment": "cc_witness_gine",
+    "treatment_summary": {
+      "count": 5,
+      "maximum": 0.13776722621917725,
+      "mean": 0.13113658485412596,
+      "median": 0.1325299596786499,
+      "minimum": 0.12190650272369384,
+      "sample_std": 0.005946406297890126
+    }
+  },
+  "control_runs": [
+    {
+      "best_epoch": 298,
+      "best_validation_mae": 0.18672308158874512,
+      "checkpoint_identity_sha256": "ee08bbc3dfd3eae8a36d7afa91626f04c69706f75f6ff54eb21c6228fac2b618",
+      "completed_epochs": 300,
+      "completion_identity_sha256": "ca183c1879bbcc0227d37538965a5fd45274e9d1f50690658cbb32646e8b0a34",
+      "run_identity_sha256": "798e5dedfb18e45d782e3d4bc3ea4ed7387ed6897099beca1c6dd1a08be36ebe",
+      "seed": 3,
+      "variant": "base_gine"
+    },
+    {
+      "best_epoch": 274,
+      "best_validation_mae": 0.1325299596786499,
+      "checkpoint_identity_sha256": "0ea617e40d0072f3850e0feeca479a23bdbe33c0cbb56185e4b3730a3de1983c",
+      "completed_epochs": 300,
+      "completion_identity_sha256": "e107285eb690617c8472d433051101c9300416631270d2fc832b1129fdcb5f6b",
+      "run_identity_sha256": "e10d16191a1cec4a382b0367984d40d110d5fb7ac48c5ecaee1832567e527385",
+      "seed": 3,
+      "variant": "cc_witness_gine"
+    },
+    {
+      "best_epoch": 291,
+      "best_validation_mae": 0.1899342851638794,
+      "checkpoint_identity_sha256": "b707334c39c340bd01fb366b808e7bf753077c2149143f2121120afa63a807f9",
+      "completed_epochs": 300,
+      "completion_identity_sha256": "d431ec2769e69e06f1fe472d0233ba5628be6afc76ddcb4c807f8c47afd0e658",
+      "run_identity_sha256": "60c678a7a5bef0581b97e2410aea983cc5905c2d9d4b542b633ce8df11079218",
+      "seed": 4,
+      "variant": "base_gine"
+    },
+    {
+      "best_epoch": 244,
+      "best_validation_mae": 0.13393169212341308,
+      "checkpoint_identity_sha256": "8b4edc3fe9fc762af651d488f6b3389b4180b6b89d965f84cbec66b2a9b72cf6",
+      "completed_epochs": 294,
+      "completion_identity_sha256": "ce132603d12742dca57f1f2260f7a2021d80560bfa948d17e30a43490aa2119a",
+      "run_identity_sha256": "776fd80e6861d14675541a693ee7ed4f5f0684293e3418981bc797b9c82b42f3",
+      "seed": 4,
+      "variant": "cc_witness_gine"
+    },
+    {
+      "best_epoch": 231,
+      "best_validation_mae": 0.17534387302398682,
+      "checkpoint_identity_sha256": "ee43f5f2b4d50cfe40efb9e80d4d45466df7403a904f26601611a0932babbb6c",
+      "completed_epochs": 281,
+      "completion_identity_sha256": "4c9f6fda2f251bd87d0ccf9be389beb6d07168c957ec6836905ec2a23f1482eb",
+      "run_identity_sha256": "ee88b518745fec5ff49181b58c424aeaefb68538f06a3b86b5dfb49d809f529c",
+      "seed": 0,
+      "variant": "full_shuffled_incidence"
+    },
+    {
+      "best_epoch": 185,
+      "best_validation_mae": 0.16951197624206543,
+      "checkpoint_identity_sha256": "42e809c8d136d316c76ba485bed67961008a74de9dfb361ea79775c54144a4df",
+      "completed_epochs": 235,
+      "completion_identity_sha256": "31d883873e4f9d618132934c68ea499eb0ba3fa89f9ad9035fda72c7e7c65a36",
+      "run_identity_sha256": "73cb605b7b25c2048a61a99b506460d4e0471106acce6e9f687a6e0cab294364",
+      "seed": 1,
+      "variant": "full_shuffled_incidence"
+    },
+    {
+      "best_epoch": 132,
+      "best_validation_mae": 0.18291865158081055,
+      "checkpoint_identity_sha256": "d56daef8e6c6902dd48dcd4607c5a928e23ab0c7d0791ad9d32fbca20f3214b8",
+      "completed_epochs": 182,
+      "completion_identity_sha256": "b6ba092c86248fee947ca8712df769d2e24af2de645e9af5ddf7477411d4c2a4",
+      "run_identity_sha256": "4f21e1b04e20dd7fb9b3710ca0146e13311e32924f879a50162d37e3d945c673",
+      "seed": 2,
+      "variant": "full_shuffled_incidence"
+    },
+    {
+      "best_epoch": 224,
+      "best_validation_mae": 0.16852347469329834,
+      "checkpoint_identity_sha256": "3d3282d87b1e9f0aaab17cbb8204b63f239b1cec2fe175cd9c90c7e8ec5e5a33",
+      "completed_epochs": 274,
+      "completion_identity_sha256": "78da9f73a75560be58c83c80406a1a4c976a452d9ccc12ccd5eeeccc3fc14e7f",
+      "run_identity_sha256": "158e74dba6d76a94ab255b94a0b1ec9d9608bebac3c9a3e96dfff905e5e0c281",
+      "seed": 3,
+      "variant": "full_shuffled_incidence"
+    },
+    {
+      "best_epoch": 221,
+      "best_validation_mae": 0.17699625110626221,
+      "checkpoint_identity_sha256": "f4e6ed722c258ef923cd1e3a2c062dd69cd93adde9e33c2cc94202aec6fd1b52",
+      "completed_epochs": 271,
+      "completion_identity_sha256": "33a0af883265c299b902ba4c92e934fe752aa17acadbf6e5a4613eebf4b4e74b",
+      "run_identity_sha256": "52a577afdc44c21c93e0ac7af929d756dd51185096f07ebadfaa54deadebc74e",
+      "seed": 4,
+      "variant": "full_shuffled_incidence"
+    },
+    {
+      "best_epoch": 157,
+      "best_validation_mae": 0.14852186393737793,
+      "checkpoint_identity_sha256": "164b71d1a8c6c7307a14267dfa769883a633999b3b7e86fb468805306c0012f0",
+      "completed_epochs": 207,
+      "completion_identity_sha256": "9bf927e69e9f4d1c7c351528debcf7d57c1b9a318152b75155ee2fc32e2a8a02",
+      "run_identity_sha256": "7a91075343a4684e2a67dc7ed1db7d322261c1cd91444b3b29f9d78b66b6eef6",
+      "seed": 0,
+      "variant": "full_all_bounded_cycles"
+    },
+    {
+      "best_epoch": 193,
+      "best_validation_mae": 0.1508616075515747,
+      "checkpoint_identity_sha256": "0e5a7cb8feb3ea8904b3228545d23227a4926fecfcc9bba6082e90b17a261bdd",
+      "completed_epochs": 243,
+      "completion_identity_sha256": "484cae8877a166b7048994fe70637d4604f7088d8a4f84d483dc4624f2bcd6cf",
+      "run_identity_sha256": "9d43f5251518a176d1f4e81c50ac548851e45fee2dd0e47edfe43e05ef39103c",
+      "seed": 1,
+      "variant": "full_all_bounded_cycles"
+    },
+    {
+      "best_epoch": 180,
+      "best_validation_mae": 0.15337276363372804,
+      "checkpoint_identity_sha256": "fe8f7d5e2ea6bb322a88e447c9304e4e6879e1d31503d5a31b0eb2bffa8ebd83",
+      "completed_epochs": 230,
+      "completion_identity_sha256": "2e1230e72baa8c052ec9a904fccb004172c7c232e78185796ee5c1e258e8186f",
+      "run_identity_sha256": "96574b0249f7a5aa310516fa6f97d8ad0061f1d766c715f40141d274c1852d36",
+      "seed": 2,
+      "variant": "full_all_bounded_cycles"
+    }
+  ],
+  "frozen_validation_summary_sha256": "a37f9f3fee56c1b9801309c31d8b43d4b4973d29d121573b21cc523546f841fe",
+  "full_vs_all_cycle": {
+    "lower_is_better": true,
+    "name": "Full_chordless_vs_Full_All_Cycle_three_seed_specificity",
+    "paired_summary": {
+      "count": 3,
+      "mean_delta": 0.00541619491577149,
+      "median_delta": 0.0064534387588501,
+      "negative_delta_count": 0,
+      "paired_cohen_dz": 1.7539844044730333,
+      "paired_confidence_interval": {
+        "confidence_level": 0.95,
+        "lower": 0.0019431772232055833,
+        "method": "paired_bootstrap_percentile",
+        "random_seed": 20260718,
+        "resamples": 100000,
+        "upper": 0.007851968765258788
+      },
+      "paired_test": {
+        "alpha": 0.05,
+        "extreme_count": 2,
+        "method": "exact_two_sided_sign_flip_permutation",
+        "p_value": 0.25,
+        "permutations": 8,
+        "reject_null": false,
+        "significance_claim_allowed": false
+      },
+      "positive_delta_count": 3,
+      "sample_std_delta": 0.0030879378983980936,
+      "standard_error_delta": 0.0017828217768809866,
+      "tie_count": 0
+    },
+    "per_seed": [
+      {
+        "delta_treatment_minus_reference": 0.007851968765258788,
+        "reference_validation_mae": 0.14066989517211914,
+        "seed": 0,
+        "treatment_validation_mae": 0.14852186393737793
+      },
+      {
+        "delta_treatment_minus_reference": 0.0019431772232055833,
+        "reference_validation_mae": 0.14891843032836913,
+        "seed": 1,
+        "treatment_validation_mae": 0.1508616075515747
+      },
+      {
+        "delta_treatment_minus_reference": 0.0064534387588501,
+        "reference_validation_mae": 0.14691932487487794,
+        "seed": 2,
+        "treatment_validation_mae": 0.15337276363372804
+      }
+    ],
+    "reference": "full_csgnn_geodesic_cc",
+    "reference_summary": {
+      "count": 3,
+      "maximum": 0.14891843032836913,
+      "mean": 0.14550255012512206,
+      "median": 0.14691932487487794,
+      "minimum": 0.14066989517211914,
+      "sample_std": 0.004302908443672994
+    },
+    "treatment": "full_all_bounded_cycles",
+    "treatment_summary": {
+      "count": 3,
+      "maximum": 0.15337276363372804,
+      "mean": 0.15091874504089356,
+      "median": 0.1508616075515747,
+      "minimum": 0.14852186393737793,
+      "sample_std": 0.0024259545514140695
+    }
+  },
+  "full_vs_shuffled": {
+    "lower_is_better": true,
+    "name": "Full_chordless_vs_Full_Shuffled_five_seed_specificity",
+    "paired_summary": {
+      "count": 5,
+      "mean_delta": 0.027232861328125007,
+      "median_delta": 0.023668158531188976,
+      "negative_delta_count": 0,
+      "paired_cohen_dz": 3.630632513422586,
+      "paired_confidence_interval": {
+        "confidence_level": 0.95,
+        "lower": 0.0214627691268921,
+        "method": "paired_bootstrap_percentile",
+        "random_seed": 20260718,
+        "resamples": 100000,
+        "upper": 0.03300295352935791
+      },
+      "paired_test": {
+        "alpha": 0.05,
+        "extreme_count": 2,
+        "method": "exact_two_sided_sign_flip_permutation",
+        "p_value": 0.0625,
+        "permutations": 32,
+        "reject_null": false,
+        "significance_claim_allowed": true
+      },
+      "positive_delta_count": 5,
+      "sample_std_delta": 0.007500858659598317,
+      "standard_error_delta": 0.0033544859704959583,
+      "tie_count": 0
+    },
+    "per_seed": [
+      {
+        "delta_treatment_minus_reference": 0.03467397785186768,
+        "reference_validation_mae": 0.14066989517211914,
+        "seed": 0,
+        "treatment_validation_mae": 0.17534387302398682
+      },
+      {
+        "delta_treatment_minus_reference": 0.020593545913696304,
+        "reference_validation_mae": 0.14891843032836913,
+        "seed": 1,
+        "treatment_validation_mae": 0.16951197624206543
+      },
+      {
+        "delta_treatment_minus_reference": 0.035999326705932616,
+        "reference_validation_mae": 0.14691932487487794,
+        "seed": 2,
+        "treatment_validation_mae": 0.18291865158081055
+      },
+      {
+        "delta_treatment_minus_reference": 0.023668158531188976,
+        "reference_validation_mae": 0.14485531616210937,
+        "seed": 3,
+        "treatment_validation_mae": 0.16852347469329834
+      },
+      {
+        "delta_treatment_minus_reference": 0.02122929763793946,
+        "reference_validation_mae": 0.15576695346832276,
+        "seed": 4,
+        "treatment_validation_mae": 0.17699625110626221
+      }
+    ],
+    "reference": "full_csgnn_geodesic_cc",
+    "reference_summary": {
+      "count": 5,
+      "maximum": 0.15576695346832276,
+      "mean": 0.14742598400115967,
+      "median": 0.14691932487487794,
+      "minimum": 0.14066989517211914,
+      "sample_std": 0.005574695968539589
+    },
+    "treatment": "full_shuffled_incidence",
+    "treatment_summary": {
+      "count": 5,
+      "maximum": 0.18291865158081055,
+      "mean": 0.17465884532928466,
+      "median": 0.17534387302398682,
+      "minimum": 0.16852347469329834,
+      "sample_std": 0.005879841882725234
+    }
+  },
+  "protocol_path": "configs/csgnn_scientific_followup_v1.yaml",
+  "protocol_sha256": "fba87a9c8d754281f64d504a153486ce792ef92d82f66f267c1f5c0850e44918",
+  "runtime_backend": "vectorized_cycle_segment_v2",
+  "significance_claim_for_three_seed_all_cycle": false,
+  "source_commit": "4edadde9ee073b421706239d8b8a5cd22fc23fd7",
+  "source_tree": "d4aceda2aba992e44054c1f4c0b55432e2b61f7b",
+  "test_files_read": false,
+  "test_metrics_used": false,
+  "zinc_control_summary_schema_version": 1
+}

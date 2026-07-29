@@ -1,0 +1,98 @@
+{
+  "aggregate": {
+    "Acyclic": {
+      "delta_p_minus_full": 0.1974853298880837,
+      "full_mae": 0.3854887126436965,
+      "mean_of_per_seed_delta_p_minus_full": 0.1974853298880837,
+      "molecule_seed_observation_count": 55,
+      "p_mae": 0.5829740425317802,
+      "paired_seed_bootstrap_95_percent_interval": [
+        0.09490410577167165,
+        0.3000665540044958
+      ],
+      "per_seed_delta_sample_std": 0.1325887637593388,
+      "seed_count": 5,
+      "unique_molecule_count": 11
+    },
+    "Multi-cycle": {
+      "delta_p_minus_full": 0.026946422167254232,
+      "full_mae": 0.10111304006893682,
+      "mean_of_per_seed_delta_p_minus_full": 0.02694642216725423,
+      "molecule_seed_observation_count": 2825,
+      "p_mae": 0.12805946223619105,
+      "paired_seed_bootstrap_95_percent_interval": [
+        0.02303099898176383,
+        0.029359077960912104
+      ],
+      "per_seed_delta_sample_std": 0.004305775685589498,
+      "seed_count": 5,
+      "unique_molecule_count": 565
+    },
+    "Overlapping-cycle": {
+      "delta_p_minus_full": 0.02432133126512301,
+      "full_mae": 0.13545938181715453,
+      "mean_of_per_seed_delta_p_minus_full": 0.02432133126512301,
+      "molecule_seed_observation_count": 1705,
+      "p_mae": 0.15978071308227754,
+      "paired_seed_bootstrap_95_percent_interval": [
+        0.014582045728073093,
+        0.03359009769698741
+      ],
+      "per_seed_delta_sample_std": 0.012358396249589957,
+      "seed_count": 5,
+      "unique_molecule_count": 341
+    },
+    "Single-cycle": {
+      "delta_p_minus_full": 0.031403268433838005,
+      "full_mae": 0.14379589578293892,
+      "mean_of_per_seed_delta_p_minus_full": 0.031403268433838005,
+      "molecule_seed_observation_count": 415,
+      "p_mae": 0.17519916421677692,
+      "paired_seed_bootstrap_95_percent_interval": [
+        0.020844161357865276,
+        0.04027585006621947
+      ],
+      "per_seed_delta_sample_std": 0.012346309195862262,
+      "seed_count": 5,
+      "unique_molecule_count": 83
+    },
+    "trend_check": {
+      "expected_descending_order": [
+        "Overlapping-cycle",
+        "Multi-cycle",
+        "Single-cycle",
+        "Acyclic"
+      ],
+      "observed_descending_order": [
+        "Acyclic",
+        "Single-cycle",
+        "Multi-cycle",
+        "Overlapping-cycle"
+      ],
+      "positive_delta_means_Full_lower_MAE": true,
+      "strict_expected_order_observed": false
+    }
+  },
+  "bucket_order": [
+    "Acyclic",
+    "Single-cycle",
+    "Multi-cycle",
+    "Overlapping-cycle"
+  ],
+  "bucket_summary_schema_version": 1,
+  "delta_definition": "absolute_error_P_minus_absolute_error_Full",
+  "descriptive_posthoc_analysis": true,
+  "positive_delta_means": "Full_has_lower_MAE",
+  "protocol_path": "configs/csgnn_zinc_mechanism_controls_v1.yaml",
+  "protocol_sha256": "af422ab91e78ebd721d9ec245ab6634ac24bd46b929837feeb85d1e680dfdeba",
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "split": "test",
+  "used_for_checkpoint_selection": false,
+  "used_for_early_stopping": false
+}

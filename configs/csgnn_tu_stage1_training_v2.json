@@ -1,0 +1,107 @@
+{
+  "schema": {
+    "name": "csgnn_tu_stage1_training_repair",
+    "version": 2
+  },
+  "protocol_payload_sha256": "23d7bac49468d5619479535e79c1cd3fb75803913c1764812b0a626182d44fcc",
+  "base_protocol": {
+    "path": "configs/csgnn_tu_stage1_training_v1.json",
+    "file_sha256": "d4049e3cbe6feca0910f8977d63e8b0d6d71e2a73139e511c1bf59e2b690d253",
+    "protocol_payload_sha256": "5234740920f7763f210f7cb089393be656fddd4f967efccdb723f5d8540c32c4"
+  },
+  "superseded_cpu_gate": {
+    "completion_receipt": {
+      "path": "results/tu_stage1/cpu_gate/completion_receipt.json",
+      "file_sha256": "23f851765f3ca46d6117040c4c5fcb1d72673fa66172251ba099e542cea4e9ad",
+      "identity_sha256": "34b6a1b05153d164ebf4a98db5bf274959aa7991b81814781090044f9e49afc3"
+    },
+    "self_audit": {
+      "path": "results/tu_stage1/cpu_gate/self_audit.json",
+      "file_sha256": "79451a3aa741f7c4cf704294593e05af31371107542f6e748f4c42197535957a",
+      "identity_sha256": "f67bb0380f754dd547e18594639285b71d5198436995777a43f2c3a06b6c8f4a"
+    }
+  },
+  "frozen_failure_evidence": {
+    "failed_cache_root": "cache/csgnn/tu_stage1_v4_k4_r6/IMDB-BINARY",
+    "completed_graph_count": 122,
+    "completed_graph_inventory_sha256": "6ab2463c820abd660b8d93f086ffe3a192b52ce5a4d600c481bb95e2815c0825",
+    "progress": {
+      "path": "cache/csgnn/tu_stage1_v4_k4_r6/IMDB-BINARY/progress.json",
+      "file_sha256": "fe10a0a01f12b5f666ee2836fe642aea30cb270b31a780a8992c6074679fbbb0"
+    },
+    "failure_receipt": {
+      "path": "cache/csgnn/tu_stage1_v4_k4_r6/IMDB-BINARY/failure_receipt.json",
+      "file_sha256": "752bc3fb8c738c8a6193cebf8ca22dd149972df2adc57844be1642813c52b9a9"
+    },
+    "cli_failure_receipt": {
+      "path": "results/tu_stage1/build-cache_failure_receipt.json",
+      "file_sha256": "714cce9e0ce94d020ef8e3d11d35d2ae8b33fb319401110829c420de175f311c"
+    },
+    "trigger": {
+      "dataset": "IMDB-BINARY",
+      "graph_index": 122,
+      "resource_name": "max_dfs_states",
+      "observed": 50000001,
+      "limit": 50000000
+    },
+    "mutation_allowed": false,
+    "resume_allowed": false
+  },
+  "repair": {
+    "scope": "cache_harness_only",
+    "neural_core_modified": false,
+    "semantic_spec_modified": false,
+    "K": 4,
+    "R": 6,
+    "production_cycle_backend": "networkx_chordless_cycles_3_6_1_canonical_v1",
+    "independent_verifier_backend": "chord_pruned_dfs_canonical_v1",
+    "networkx_version": "3.6.1",
+    "canonicalization": "lexicographically_minimum_rotation_over_both_orientations",
+    "per_graph_verifier_max_dfs_states": 5000000,
+    "per_graph_maximum_seconds": 600.0,
+    "per_graph_maximum_cycles": 1000000,
+    "per_graph_maximum_incidences": 6000000,
+    "verify_every_graph_before_publish": true,
+    "exact_all_cycle_allowed": false
+  },
+  "read_only_profiling_evidence": {
+    "IMDB-BINARY": {
+      "graphs": 1000,
+      "networkx_vs_pruned_dfs_mismatches": 0,
+      "cycle_occurrences": 393981,
+      "maximum_verifier_dfs_states": 1366963,
+      "maximum_verifier_dfs_states_graph": 452,
+      "maximum_cycles": 6985,
+      "maximum_cycles_graph": 650
+    },
+    "IMDB-MULTI": {
+      "graphs": 1500,
+      "networkx_vs_pruned_dfs_mismatches": 0,
+      "cycle_occurrences": 459408,
+      "maximum_verifier_dfs_states": 831592,
+      "maximum_verifier_dfs_states_graph": 666,
+      "maximum_cycles": 14089,
+      "maximum_cycles_graph": 666
+    }
+  },
+  "output_overrides": {
+    "cpu_gate_root": "results/tu_stage1/v2/cpu_gate",
+    "cache_root": "cache/csgnn/tu_stage1_v4_k4_r6_nxverified_v2",
+    "training_root": "results/tu_stage1/v2/training",
+    "smoke_root": "results/tu_stage1/v2/smoke",
+    "checkpoint_root": "checkpoints/tu_stage1_v2",
+    "log_root": "logs/tu_stage1_v2",
+    "run_inventory": "results/tu_stage1/v2/run_inventory.csv",
+    "per_run_metrics": "results/tu_stage1/v2/per_run_metrics.csv",
+    "absolute_statistics": "results/tu_stage1/v2/absolute_statistics.csv",
+    "paired_statistics": "results/tu_stage1/v2/paired_statistics.json",
+    "cost_statistics": "results/tu_stage1/v2/cost_statistics.json",
+    "paper_results": "results/paper/tu_stage1_results.json",
+    "paper_macros": "results/paper/tu_stage1_macros.tex"
+  },
+  "automatic_continuation": {
+    "stage_boundaries_are_audit_checkpoints": true,
+    "human_approval_required_after_pass": false,
+    "continue_only_if_self_audit_passes": true
+  }
+}

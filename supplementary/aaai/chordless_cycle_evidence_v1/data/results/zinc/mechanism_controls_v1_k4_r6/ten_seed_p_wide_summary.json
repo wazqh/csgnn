@@ -1,0 +1,217 @@
+{
+  "aggregation_identity_sha256": "e6d7afcef29914d837ea6625cae27038fc543eb4b083a82817d8af5567add71a",
+  "delta_definition": "P_Wide_validation_MAE_minus_Full_validation_MAE",
+  "five_seed_gate_path": "results/zinc/mechanism_controls_v1_k4_r6/p_wide_five_seed_gate.json",
+  "five_seed_gate_sha256": "89734338c3f6b0ce86edb532f56c73607c09e9baff09dd77e0a4e3422b87d60b",
+  "full_win_count": 10,
+  "paired_delta_summary": {
+    "count": 10,
+    "exact_two_sided_sign_flip_pvalue": 0.001953125,
+    "maximum": 0.04116920089721679,
+    "mean": 0.031231945037841803,
+    "median": 0.030295636653900143,
+    "minimum": 0.021287867546081557,
+    "negative_count": 0,
+    "paired_bootstrap_95_percent_interval": [
+      0.02769499899148942,
+      0.03480980891466141
+    ],
+    "positive_count": 10,
+    "sample_std": 0.006092488656732515,
+    "significance_claim_allowed": true,
+    "tie_count": 0
+  },
+  "per_seed": [
+    {
+      "best_epoch": 142,
+      "checkpoint_identity_sha256": "290ab097747136da27843f2637a047781c34f481e3de82805ba938c5aef2f1a0",
+      "delta_control_minus_full": 0.04116920089721679,
+      "full_validation_mae": 0.14066989517211914,
+      "full_wins": true,
+      "initialization_manifest_sha256": "de7de6708fd484ed6c632dd941c1308b1734ebe15212e957721372814d04207b",
+      "parameter_count": 505365,
+      "run_identity_sha256": "6490f2b664146677a2b4db286cd6027b7136a9a459e79b6762d4e3051623c08f",
+      "seed": 0,
+      "validation_completion_identity_sha256": "532e42f513afa24b9dee296f4b203af13eecfcacc05cccdc5ca14681e8d9ef2d",
+      "validation_mae": 0.18183909606933593,
+      "variant": "hop_gine_geodesic_wide"
+    },
+    {
+      "best_epoch": 281,
+      "checkpoint_identity_sha256": "d8b5f2e514eb601168d01f39fe5cedff05ae16fb934fdc78fb0de80fe5b637b1",
+      "delta_control_minus_full": 0.021287867546081557,
+      "full_validation_mae": 0.14891843032836913,
+      "full_wins": true,
+      "initialization_manifest_sha256": "38fb091d74709e8d87b90d60ba100d4b6157a4dc2c878601abf7af2788b5e0d7",
+      "parameter_count": 505365,
+      "run_identity_sha256": "8e5efe6d900a6ff8148b848a8ce583a7ff3d27a8a9cb0391027867befd2c36c1",
+      "seed": 1,
+      "validation_completion_identity_sha256": "ec63db58d55017fe062cafc0a5157eb05340e01ca9441df3c74756a474f730d6",
+      "validation_mae": 0.17020629787445068,
+      "variant": "hop_gine_geodesic_wide"
+    },
+    {
+      "best_epoch": 254,
+      "checkpoint_identity_sha256": "b839f3aad1b432972502c34a2f3374588e09ccc41edce15ed1b0b4652a2a77b0",
+      "delta_control_minus_full": 0.031182788848876958,
+      "full_validation_mae": 0.14691932487487794,
+      "full_wins": true,
+      "initialization_manifest_sha256": "41842d0c5abe071150574b3f1bcbfbf74cf59d442fa81a07993dba094545e2cf",
+      "parameter_count": 505365,
+      "run_identity_sha256": "c115185cd4d57e9a1aab2a0f6602b27cccda8189276c48e780777a9d0d998d3c",
+      "seed": 2,
+      "validation_completion_identity_sha256": "4ae53b8232acc2e0e6859689f5090f3a30aaa594ca10452791326cdb09b83f1e",
+      "validation_mae": 0.1781021137237549,
+      "variant": "hop_gine_geodesic_wide"
+    },
+    {
+      "best_epoch": 296,
+      "checkpoint_identity_sha256": "74ef572e11f08010136dc134bb657756563f28a1863ba1f7d4c96115e5b7445a",
+      "delta_control_minus_full": 0.034603243827819846,
+      "full_validation_mae": 0.14485531616210937,
+      "full_wins": true,
+      "initialization_manifest_sha256": "17434bbe51c6b7b2ebd240a094e408d8c563c9336a0702b35ee886d65f28386c",
+      "parameter_count": 505365,
+      "run_identity_sha256": "ea6a6a20cf26eab904db16d7978406ae2fd5c28733301612727bc7d49e5ad8c5",
+      "seed": 3,
+      "validation_completion_identity_sha256": "ebf7ab60f01dbf16264c979e3658ccd0d630ad2e516cd5acd3cc8c37e4c41f94",
+      "validation_mae": 0.1794585599899292,
+      "variant": "hop_gine_geodesic_wide"
+    },
+    {
+      "best_epoch": 197,
+      "checkpoint_identity_sha256": "f507bafa80ba0913037e47020947488a3e529d15fade39955e9070063df284b8",
+      "delta_control_minus_full": 0.02940848445892333,
+      "full_validation_mae": 0.15576695346832276,
+      "full_wins": true,
+      "initialization_manifest_sha256": "1998b3326e6afd33f7fc8dcf330592b067b476e5bdfd9d06296599c1863353bf",
+      "parameter_count": 505365,
+      "run_identity_sha256": "ab10e3ce4b8a728c7ec7867745e5f876679be67e29c0b752d621c504d51e0419",
+      "seed": 4,
+      "validation_completion_identity_sha256": "4236c3c6fa8682e45ad6119e65b931d7398c65507608e806bf9956f912980ebc",
+      "validation_mae": 0.18517543792724608,
+      "variant": "hop_gine_geodesic_wide"
+    },
+    {
+      "best_epoch": 174,
+      "checkpoint_identity_sha256": "594c28506e3c617d25bad1f76cf0b24d24cd658ce279b33468386a2b3c429f76",
+      "delta_control_minus_full": 0.03809552574157715,
+      "full_validation_mae": 0.14768262481689454,
+      "full_wins": true,
+      "initialization_manifest_sha256": "3e0d3d13b0df57a80f6ef915333cbc1280767f833a11e6bca8e3fe6f871a7866",
+      "parameter_count": 505365,
+      "run_identity_sha256": "2e8c30fe5380965a734ba75b0e5a14e3199f44cfc26c2a3c4f28c3b5fcac1617",
+      "seed": 5,
+      "validation_completion_identity_sha256": "558c33ec2933f7558c5129136432b6d295076cb224cbcda300ddd0758f48c28e",
+      "validation_mae": 0.1857781505584717,
+      "variant": "hop_gine_geodesic_wide"
+    },
+    {
+      "best_epoch": 207,
+      "checkpoint_identity_sha256": "f2b566f2292ab71a7499b0c8785b31da25255a99626f9e4776f0ac468aba1111",
+      "delta_control_minus_full": 0.02774492168426515,
+      "full_validation_mae": 0.14687870216369628,
+      "full_wins": true,
+      "initialization_manifest_sha256": "8c1eb2e6437ac18991dedfb63ec1020e77515ad0a42bfa8f0dde0d4c8d3663cb",
+      "parameter_count": 505365,
+      "run_identity_sha256": "22d49394ff070bb8880df3e4a9225f7a8e62771d7ace34f9a7d9bb218fd05e1a",
+      "seed": 6,
+      "validation_completion_identity_sha256": "a2f0df1c8921d0f404bc68bd68d972ba926735db2875a21fc9ea8659083d8c75",
+      "validation_mae": 0.17462362384796143,
+      "variant": "hop_gine_geodesic_wide"
+    },
+    {
+      "best_epoch": 111,
+      "checkpoint_identity_sha256": "927569d1cd74a361b5c6b21b0f6042de52d2f8803d9eeefbaed593b6032ec01d",
+      "delta_control_minus_full": 0.027780571937561033,
+      "full_validation_mae": 0.15757755374908447,
+      "full_wins": true,
+      "initialization_manifest_sha256": "50c8c32009d558a40605a9c7fc180f0402e86ea164a2133c4ba0fb7129795a85",
+      "parameter_count": 505365,
+      "run_identity_sha256": "dfbd745e61a6398f9c8d3d32b7c08d9f73dfccc9eeb90529c9b7a6124e622631",
+      "seed": 7,
+      "validation_completion_identity_sha256": "dad6e5de55cbaf0c26fcf23e694760dcc7a29c7cf7fc72df77910d6e3f7b98b5",
+      "validation_mae": 0.1853581256866455,
+      "variant": "hop_gine_geodesic_wide"
+    },
+    {
+      "best_epoch": 282,
+      "checkpoint_identity_sha256": "c0f6f43544b8e9bee993d4f5d2695e47844eed960c05223a6affd41a522237bf",
+      "delta_control_minus_full": 0.02554572772979738,
+      "full_validation_mae": 0.15408553886413573,
+      "full_wins": true,
+      "initialization_manifest_sha256": "d78eeb5e4057d35588a9dd967e5e5865c3d282570fe49bf57284ddb709d78e7e",
+      "parameter_count": 505365,
+      "run_identity_sha256": "4cdff36f5351f18008838a369bfd6b39b27f2c54a2619244085c16f3e19cb69a",
+      "seed": 8,
+      "validation_completion_identity_sha256": "d9911fb25b15bc456c29c9c4a0fc5d2fa4738b37447b715fba7263ae88fee6a4",
+      "validation_mae": 0.1796312665939331,
+      "variant": "hop_gine_geodesic_wide"
+    },
+    {
+      "best_epoch": 220,
+      "checkpoint_identity_sha256": "5d2e3527bc874da6b874a74203eb577bf5a9a4b5ecb779789f2165a4c542a37e",
+      "delta_control_minus_full": 0.035501117706298824,
+      "full_validation_mae": 0.14201119136810303,
+      "full_wins": true,
+      "initialization_manifest_sha256": "3dbd306e1b2dc037bde12d634738837de8d8ff0700b46049872ef4899752bfec",
+      "parameter_count": 505365,
+      "run_identity_sha256": "c8aaba22a57cac20fabb81cfa6edd9a3a59793665bb2358f2ac90b388d0dfd0d",
+      "seed": 9,
+      "validation_completion_identity_sha256": "ac9643cf14f4bdb3f0a24667d4bd7628ba268aa82965c5845f6b44a1cf565aa8",
+      "validation_mae": 0.17751230907440185,
+      "variant": "hop_gine_geodesic_wide"
+    }
+  ],
+  "protocol_path": "configs/csgnn_zinc_mechanism_controls_v1.yaml",
+  "protocol_sha256": "af422ab91e78ebd721d9ec245ab6634ac24bd46b929837feeb85d1e680dfdeba",
+  "source_manifest": {
+    "files": [
+      {
+        "relative_path": "configs/csgnn_zinc_mechanism_controls_v1.yaml",
+        "sha256": "af422ab91e78ebd721d9ec245ab6634ac24bd46b929837feeb85d1e680dfdeba"
+      },
+      {
+        "relative_path": "codes/csgnn/neural_identity_v1.py",
+        "sha256": "e851d5a5046d304a73913adbb0dc43ca8868e4d715329b8c61cce5b3414b5764"
+      },
+      {
+        "relative_path": "codes/csgnn/neural_csgnn_v1.py",
+        "sha256": "5f93ba73c2b4ab0b738f3cd662fd8fd9e88fb65f9e563e4f1b9dc3259b5b394f"
+      },
+      {
+        "relative_path": "codes/csgnn/zinc_regression_v1.py",
+        "sha256": "9b1124eb2a810dd856941c7248e05d01a4a8bfe352d88eb9f61931bdf315bb1d"
+      },
+      {
+        "relative_path": "codes/csgnn/zinc_mechanism_controls_v1.py",
+        "sha256": "4d7f4e512cebfe5ad5d372233c0e667e98bf548f3f7bb9db9ff8363ee6209d70"
+      },
+      {
+        "relative_path": "codes/experiments/run_zinc_mechanism_controls_v1.py",
+        "sha256": "8246e2d2ab13409c04ce1caf7580cdaa5c43d3075fa2b505bf6475489d63177d"
+      },
+      {
+        "relative_path": "codes/scripts/aggregate_zinc_mechanism_controls_v1.py",
+        "sha256": "68f8dee2372581c4bcef743bd0fc139294a177dc6f466795cb2660c3a782b7d1"
+      },
+      {
+        "relative_path": "codes/scripts/analyze_zinc_cycle_buckets_v1.py",
+        "sha256": "b93990889fa05898f67d2080983ba9d3a53af0346eb331c396cae6d84f95f409"
+      },
+      {
+        "relative_path": "scripts/run_zinc_mechanism_controls_v1.sh",
+        "sha256": "45ac4238d8fb6a305bd0b7616a318c906ad0a65dede0e3162bb9c8227c8cfd21"
+      }
+    ],
+    "implementation_commit": "ad69fb7a01e9d33bb854f801b255761614896e88",
+    "implementation_tree": "8d776543c6f2a43f9de7d150c8b408d484d2015b",
+    "source_manifest_schema_version": 1,
+    "source_manifest_sha256": "7e4526eef89c529f0ab60996b726975b39c81b29669fb5a774205aa8769ba09b"
+  },
+  "summary_schema_version": 1,
+  "summary_type": "p_wide_ten_seed",
+  "test_files_read": false,
+  "test_metrics_used": false,
+  "validation_only": true
+}

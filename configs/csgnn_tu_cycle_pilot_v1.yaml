@@ -1,0 +1,38 @@
+schema:
+  name: csgnn_tu_cycle_pilot
+  version: 1
+  phase: stage0_enumeration_and_resource_profile
+
+stage0:
+  datasets:
+    - IMDB-BINARY
+    - IMDB-MULTI
+  cycle_modes:
+    - chordless
+    - all
+  max_cycle_length: 6
+  canonicalization: lexicographically_minimum_rotation_over_both_orientations
+  distinct_occurrence: one_canonical_simple_undirected_node_cycle
+  profile_graph_count: 100
+  profile_sample_seed: 20260728
+  profile_selection: fixed_seed_uniform_plus_structural_extremes
+
+resource_limits:
+  maximum_wall_seconds_per_dataset_mode: 21600
+  maximum_fraction_of_mem_available: 0.80
+  maximum_peak_rss_bytes: 6442450944
+  maximum_cache_bytes_per_dataset_mode: 107374182400
+  maximum_fraction_of_disk_available: 0.10
+
+paths:
+  dataset_root: datasets/TUDataset
+  cache_root: cache/csgnn/tu_cycle_pilot_v1_r6_nxgen_v1
+  result_root: results/tu_cycle_pilot_v1_r6/stage0
+
+safety:
+  training_allowed: false
+  cuda_allowed: false
+  automatic_stage1_allowed: false
+  original_edges_modified: false
+  labels_used_for_enumeration: false
+  silent_cycle_truncation_allowed: false

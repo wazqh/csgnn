@@ -1,0 +1,97 @@
+{
+  "schema": {
+    "name": "csgnn_tu_stage1_resource_analysis",
+    "version": 1
+  },
+  "protocol_payload_sha256": "43d6fa42a67c59e7495e6dc12af07781430402416a4ddc271b05306ecac57fb6",
+  "frozen_stage0": {
+    "freeze_path": "configs/csgnn_tu_stage0_evidence_freeze_v1.json",
+    "freeze_file_sha256": "4add48fc0369ffa370fc12765e6157277df81e6500630e7f805cc7bb17c24d5e",
+    "freeze_payload_sha256": "3d0fbaaa469914c628aae98e435deefea5b11f04dc3be5b0d3d18e56858c9e03",
+    "mutation_allowed": false
+  },
+  "analysis": {
+    "datasets": [
+      "IMDB-BINARY",
+      "IMDB-MULTI"
+    ],
+    "paired_graph_rule": "exact_all_completed_graph_indices_in_frozen_order",
+    "required_paired_graph_count": 43,
+    "numerator": "exact_all",
+    "denominator": "chordless",
+    "ratio_definition": "exact_all_value/chordless_value",
+    "paired_metrics": [
+      "cycle_occurrences",
+      "node_cycle_incidences",
+      "serialized_artifact_bytes",
+      "enumeration_wall_time_seconds"
+    ],
+    "wall_time_scope": "per_graph_cycle_enumeration_only",
+    "strictly_positive_denominators_required": true,
+    "bootstrap": {
+      "cluster_unit": "graph",
+      "resamples": 20000,
+      "seed": 20260728,
+      "confidence_level": 0.95,
+      "statistics": [
+        "mean_log_ratio",
+        "median_log_ratio"
+      ],
+      "interval": "percentile"
+    },
+    "extreme_graph_count": 5
+  },
+  "compact_storage_contract": {
+    "scope": "same_first_43_completed_graphs",
+    "maximum_cycle_length": 6,
+    "incidence_pair_layout": {
+      "cycle_index_bytes": 4,
+      "node_index_bytes": 4
+    },
+    "ordered_cycle_csr_layout": {
+      "node_index_bytes": 4,
+      "cycle_offset_width_rule": "uint32_if_total_incidences_fit_else_uint64",
+      "cycle_length_bytes": 1,
+      "graph_cycle_pointer_width_rule": "uint32_if_total_cycles_fit_else_uint64"
+    },
+    "bitpacked_direct_payload": {
+      "node_bits_rule": "ceil_log2_num_nodes_per_graph",
+      "cycle_length_bits": 2,
+      "rounding": "ceil_total_bits_to_bytes"
+    },
+    "interpretation": "representation_specific_direct_storage_accounting_not_information_theoretic"
+  },
+  "outputs": {
+    "root": "results/tu_stage1/stage0_resource_analysis",
+    "paired_csv": "first43_paired_resource_metrics.csv",
+    "paired_summary": "first43_paired_resource_summary.json",
+    "paired_receipt": "first43_completion_receipt.json",
+    "paired_self_audit": "first43_self_audit.json",
+    "compact_csv": "compact_storage_lower_bound.csv",
+    "compact_summary": "compact_storage_lower_bound.json",
+    "compact_receipt": "compact_storage_completion_receipt.json",
+    "compact_self_audit": "compact_storage_self_audit.json"
+  },
+  "automatic_continuation": {
+    "stage_boundaries_are_audit_checkpoints": true,
+    "human_approval_required_after_pass": false,
+    "continue_only_if_self_audit_passes": true,
+    "fail_closed_conditions": [
+      "frozen_evidence_mutation",
+      "dataset_topology_or_split_digest_mismatch",
+      "test_leakage",
+      "nonzero_return_code",
+      "nan_inf_shape_mismatch_or_empty_result",
+      "automatic_retry_resume_or_seed_replacement",
+      "preregistered_resource_threshold",
+      "missing_artifact_or_semantic_identity_mismatch",
+      "unexpected_tracked_worktree_mutation",
+      "gpu_smoke_formal_config_mismatch"
+    ]
+  },
+  "exact_all_boundary": {
+    "resume_preprocessing": false,
+    "training_allowed": false,
+    "role": "frozen_preprocessing_scalability_evidence_only"
+  }
+}

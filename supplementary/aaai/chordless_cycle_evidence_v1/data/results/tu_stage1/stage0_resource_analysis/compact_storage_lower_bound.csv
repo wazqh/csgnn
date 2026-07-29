@@ -1,0 +1,5 @@
+dataset,support,graphs,cycle_occurrences,node_cycle_incidences,incidence_cycle_index_bytes,incidence_node_index_bytes,incidence_pair_bytes,csr_node_index_bytes,cycle_offset_width_bytes,cycle_offset_bytes,cycle_length_bytes,graph_cycle_pointer_width_bytes,graph_cycle_pointer_bytes,ordered_cycle_csr_total_bytes,incidence_pair_plus_metadata_total_bytes,bitpacked_node_index_bits,bitpacked_cycle_length_bits,bitpacked_graph_pointer_bits,bitpacked_direct_payload_bytes
+IMDB-BINARY,chordless,43,18053,55668,222672,222672,445344,222672,4,72216,18053,4,176,313117,463573,339519,36106,660,47036
+IMDB-BINARY,exact_all,43,45879031,272199395,1088797580,1088797580,2177595160,1088797580,4,183516128,45879031,4,176,1318192915,2223474367,1930234256,91758062,1144,252749183
+IMDB-MULTI,chordless,43,8927,26782,107128,107128,214256,107128,4,35712,8927,4,176,151943,223359,141584,17854,616,20007
+IMDB-MULTI,exact_all,43,39987016,237708195,950832780,950832780,1901665560,950832780,4,159948068,39987016,4,176,1150768040,1941652752,1419270283,79974032,1144,187405683
